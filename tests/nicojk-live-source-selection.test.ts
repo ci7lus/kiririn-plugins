@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-
 import {
+	applyResolvedSources,
 	buildPrimarySource,
 	createLiveCommentClient,
+	createPlayerData,
+	getCommentSourceQueryTime,
 	getCommentSourceResolutionKey,
 	getLiveClientKey,
 } from "../src/plugins/nicojk/App";
@@ -11,6 +13,7 @@ import { CommentClient } from "../src/plugins/nicojk/comment-client";
 import type { NicoJKChannelDefinition } from "../src/plugins/nicojk/definitions";
 import { NiconicoCommentClient } from "../src/plugins/nicojk/niconico-comment-client";
 import type { ResolvedCommentSource } from "../src/plugins/nicojk/source-resolver";
+import type { Playable } from "../src/vendor/Plugin";
 
 function source(key: string): ResolvedCommentSource {
 	return {
@@ -22,6 +25,207 @@ function source(key: string): ResolvedCommentSource {
 		endAt: 2,
 	};
 }
+
+const PLAYABLE: Playable = {
+	playerID: "player-1",
+	id: "playable-1",
+	title: "Test Program",
+	subtitle: "Episode 1",
+	isSeekable: true,
+	initialNetworkTime: 1_700_000_000,
+	length: 3600,
+	service: {
+		name: "Test Channel",
+		serviceId: 101,
+		networkId: 1,
+		type: { value: 1, description: "TV" },
+	},
+	program: {
+		eventId: 1,
+		name: "Test Program",
+		description: "",
+		startAt: 1_700_000_000,
+		endAt: 1_700_001_800,
+		duration: 1800,
+		extended: [],
+		genres: [],
+	},
+};
+
+test("recorded program metadata updates preserve sources when playback timing is unchanged", () => {
+	assert.ok(PLAYABLE.program);
+	const updates: Partial<Playable>[] = [
+		{ title: "Next Program" },
+		{ subtitle: "Episode 2" },
+		{ program: { ...PLAYABLE.program, eventId: 2 } },
+		{ program: { ...PLAYABLE.program, name: "Next Program" } },
+		{
+			program: {
+				...PLAYABLE.program,
+				startAt: 1_700_001_800,
+				endAt: 1_700_005_400,
+				duration: 3600,
+			},
+		},
+		{ program: undefined },
+	];
+	const key = getCommentSourceResolutionKey(PLAYABLE, true, "jk1");
+	for (const update of updates) {
+		assert.equal(
+			getCommentSourceResolutionKey({ ...PLAYABLE, ...update }, true, "jk1"),
+			key,
+			JSON.stringify(update),
+		);
+	}
+});
+
+test("live program switches resolve sources again even when playback timing is unchanged", () => {
+	assert.ok(PLAYABLE.program);
+	const playable = { ...PLAYABLE, isSeekable: false };
+	const key = getCommentSourceResolutionKey(playable, false, "jk1");
+	for (const program of [
+		{ ...PLAYABLE.program, eventId: 2 },
+		{ ...PLAYABLE.program, startAt: 1_700_001_800 },
+		undefined,
+	]) {
+		assert.notEqual(
+			getCommentSourceResolutionKey({ ...playable, program }, false, "jk1"),
+			key,
+		);
+	}
+	assert.equal(
+		getCommentSourceResolutionKey(
+			{
+				...playable,
+				title: "Updated title",
+				subtitle: "Updated subtitle",
+				program: { ...PLAYABLE.program, name: "Updated name" },
+			},
+			false,
+			"jk1",
+		),
+		key,
+	);
+});
+
+test("recorded source lookup stays within the playback range after program updates", () => {
+	assert.ok(PLAYABLE.program);
+	const playable = {
+		...PLAYABLE,
+		program: { ...PLAYABLE.program, startAt: 1_700_001_800 },
+	};
+	assert.equal(getCommentSourceQueryTime(playable, true, 60), 1_700_000_060);
+	assert.equal(getCommentSourceQueryTime(playable, true, 0), 1_700_001_800);
+	assert.equal(getCommentSourceQueryTime(playable, true, 7200), 1_700_003_599);
+	assert.equal(
+		getCommentSourceQueryTime(
+			{ ...playable, initialNetworkTime: undefined },
+			true,
+			60,
+		),
+		1_700_001_860,
+	);
+});
+
+test("live source lookup uses the current time", (t) => {
+	t.mock.method(Date, "now", () => 1_700_004_000_500);
+	assert.equal(getCommentSourceQueryTime(PLAYABLE, false, 60), 1_700_004_000);
+});
+
+test("live program changes retain comments from continuing sources and remove obsolete sources", () => {
+	const data = createPlayerData("live");
+	const primary = { ...source("primary"), programStartAt: 1 };
+	const previous = { ...source("previous"), kind: "simulcast" as const };
+	const continuing = { ...source("continuing"), kind: "simulcast" as const };
+	applyResolvedSources(
+		data,
+		{ primary, liveSources: [previous, continuing], replaySources: [] },
+		false,
+		1,
+		1,
+	);
+	data.comments = ["primary", "previous", "continuing"].map(
+		(content, sourceOrdinal) => ({
+			id: sourceOrdinal,
+			no: sourceOrdinal,
+			vpos: 100,
+			content,
+			date: 1,
+			date_usec: 0,
+			mail: [],
+			user_id: "test",
+			premium: 0,
+			anonymity: 0,
+			sourceOrdinal,
+		}),
+	);
+	applyResolvedSources(
+		data,
+		{
+			primary: { ...primary, programStartAt: 2 },
+			liveSources: [continuing, { ...previous, key: "next" }],
+			replaySources: [],
+		},
+		false,
+		1,
+		1,
+	);
+	assert.deepEqual(
+		data.comments.map(({ content, sourceOrdinal, vpos }) => ({
+			content,
+			sourceOrdinal,
+			vpos,
+		})),
+		[
+			{ content: "primary", sourceOrdinal: 0, vpos: 100 },
+			{ content: "continuing", sourceOrdinal: 1, vpos: 100 },
+		],
+	);
+	assert.deepEqual(
+		data.liveSources.map((s) => s.key),
+		["primary", "continuing", "next"],
+	);
+	assert.equal(data.jkContext?.programStartAt, 2);
+});
+
+test("source resolution still changes for service and content changes", () => {
+	assert.ok(PLAYABLE.service);
+	const key = getCommentSourceResolutionKey(PLAYABLE, true, "jk1");
+	for (const update of [
+		{ id: "playable-2" },
+		{ initialNetworkTime: 1_700_000_900 },
+		{ length: 7200 },
+		{ service: { ...PLAYABLE.service, serviceId: 102 } },
+		{ service: { ...PLAYABLE.service, networkId: 2 } },
+	]) {
+		assert.notEqual(
+			getCommentSourceResolutionKey({ ...PLAYABLE, ...update }, true, "jk1"),
+			key,
+		);
+	}
+	assert.notEqual(getCommentSourceResolutionKey(PLAYABLE, false, "jk1"), key);
+	assert.notEqual(getCommentSourceResolutionKey(PLAYABLE, true, "jk2"), key);
+});
+
+test("program timing remains a fallback when recording timing is unavailable", () => {
+	assert.ok(PLAYABLE.program);
+	const playable = {
+		...PLAYABLE,
+		initialNetworkTime: undefined,
+		length: undefined,
+	};
+	const key = getCommentSourceResolutionKey(playable, true, "jk1");
+	for (const timing of [{ startAt: 1_700_001_800 }, { duration: 3600 }]) {
+		assert.notEqual(
+			getCommentSourceResolutionKey(
+				{ ...playable, program: { ...PLAYABLE.program, ...timing } },
+				true,
+				"jk1",
+			),
+			key,
+		);
+	}
+});
 
 test("recorded sources are resolved again when recording timing arrives", () => {
 	const playable = {
