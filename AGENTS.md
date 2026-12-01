@@ -1,46 +1,23 @@
-# Kiririn Plugins
+# Kiririn プラグインの開発ルール
 
-## Repository Scope
+## コミットとドキュメント
 
-- This repository builds Kiririn plugins as `.kppx` Web Extension bundles, not legacy single-HTML plugins.
-- The current plugin spec lives in [src/Spec.md](src/Spec.md).
-- The current bridge type definitions live in [src/Plugin.d.ts](src/Plugin.d.ts).
-- `window.kiririn` is the app-specific bridge. Standard extension behavior should use normal WebExtension APIs and browser primitives.
+- コミットの件名は Conventional Commits に従い、`type(scope): 日本語の要約` とする。本文を付ける場合も日本語で書く。
+- `type` は変更内容に合わせる。機能追加は `feat`、不具合修正は `fix`、文書のみの変更は `docs` を使う。
+- 特定のプラグインに対する変更では、`src/plugins/` 直下のディレクトリ名を `scope` に使う（例：`feat(nicojk): コメント一覧に検索機能を追加`）。特定のプラグインに属さない変更では省略する（例：`docs: 開発ルールを整理`）。
+- エージェントはコミットごとに、実際に変更に参加した共同著者の名前とメールアドレスを判断する。共同著者ごとに `git commit` の `--trailer 'Co-authored-by: 名前 <メールアドレス>'` を指定し、コミット後に表記と重複の有無を確認する。
+- ドキュメントには、変更後の仕様や手順を、その文書だけで利用できる形で書く。作業の途中経過は記載しない。
 
-## Build And Packaging
+## プラグインの実装
 
-- Plugin definitions live in [scripts/plugins-manifest.json](scripts/plugins-manifest.json), with their JSON Schema in [scripts/plugins-manifest.schema.json](scripts/plugins-manifest.schema.json).
-- Each plugin is `kind: "web-extension"` and declares `overlay`, `panel`, and/or `options` HTML entries.
-- `pnpm build` runs [scripts/build.ts](scripts/build.ts), builds each plugin with Vite, and emits `dist/<plugin>.kppx`.
-- Packaging rewrites built page paths to bundle-root `overlay.html`, `panel.html`, and `options.html`. Do not reintroduce single-page assumptions.
+- Kiririn 固有の操作には `window.kiririn` を使う。その他の処理には標準の WebExtension API とブラウザー API を使う。[プラグイン仕様](src/vendor/Plugin.md)・[ブリッジの型定義](src/vendor/Plugin.d.ts)
+- [プラグイン定義](scripts/plugins-manifest.json)の `entries` に、使用する表示領域（`overlay`、`panel`、`options`）の HTML を指定する。ビルドすると各 HTML はバンドルの直下に配置され、`dist/<プラグインID>.kppx` が生成される。
+- 表示領域は `window.kiririn.getRuntimeInfo().displayAreaType` で判定する。`getRuntimeInfo().playerID` を取得できるのはオーバーレイだけ。パネルでフォーカス中のプレイヤーを追跡するには、`getFocusedPlayerID()` で初期値を取得し、`onFocusedPlayerIDChange()` で切り替えを受け取る。
+- 各ページは独立して動作する。ページ間で状態を共有するには、ストレージ、`BroadcastChannel`、ブリッジのコールバックを使う。
+- 保存先の指定がない限り、プラグインのデータは `browser.storage.local` に保存する。外部 API を `fetch` で呼ぶときは、プラグイン定義の `manifest.hostPermissions` に接続先を指定する。
 
-## Runtime Model
+## ローカルでの検証
 
-- Detect the current page with `window.kiririn.getRuntimeInfo().displayAreaType`.
-- `displayAreaType` is `overlay`, `panel`, or `options`.
-- `window.kiririn.getRuntimeInfo().playerID` is only populated on `overlay` pages.
-- Panel pages that need an active player should use `getFocusedPlayerID()` and `onFocusedPlayerIDChange()`.
-- Cross-page coordination should assume separate extension pages. Use storage, `BroadcastChannel`, or bridge callbacks instead of assuming a shared JS context.
-- Network access should use normal `fetch` with the declared `host_permissions`.
-- When persisting plugin data, use `browser.storage.local` only unless a task explicitly asks for another backend.
-
-## nicojk Notes
-
-- Shared entrypoint is [src/plugins/nicojk/main.tsx](src/plugins/nicojk/main.tsx); the same React app is loaded by `overlay.html`, `panel.html`, and `options.html`.
-- [src/plugins/nicojk/components/OverlayPage.tsx](src/plugins/nicojk/components/OverlayPage.tsx) owns comment rendering and acquisition state.
-- The panel UI is implemented by [src/plugins/nicojk/components/PanelPage.tsx](src/plugins/nicojk/components/PanelPage.tsx) and receives overlay snapshots over `BroadcastChannel` keyed by `playerID`.
-- Live comments are capped at 1000 items. Recorded playback fetches 30-minute chunks, then rebuilds from the full set when loading completes.
-- Settings values must be normalized via [src/plugins/nicojk/ng-settings.ts](src/plugins/nicojk/ng-settings.ts) before storing or using them.
-- nicojk settings should use `browser.storage.local`, but `nicojk_definitions_cache_json` remains in `localStorage`.
-
-## Validation
-
-- For code changes in this repo, run `pnpm biome check --fix` and use `direnv exec . pnpm build` for the local build before finishing when feasible.
-  - GitHub Packages authentication using `GITHUB_PACKAGE_TOKEN` from `.envrc` belongs in the user's `~/.npmrc`.
-  - Put `//npm.pkg.github.com/:_authToken=${GITHUB_PACKAGE_TOKEN}` in `~/.npmrc`; do not add tokens or environment-variable references to the repository `.npmrc`. pnpm ignores environment-variable expansion for registry authentication in a committed project `.npmrc`.
-  - In CI, `setup-node` sets `NODE_AUTH_TOKEN`, so run `pnpm install` and `pnpm build` normally.
-
-## Codex Environment
-
-- In Codex Desktop, if `node` is not available on `PATH`, call `load_workspace_dependencies` and run `pnpm` with the returned bundled Node.js and fallback binary directories prepended to `PATH`.
-- `pnpm build` launches `tsx`, which creates a local IPC socket. If the sandbox rejects it with `listen EPERM .../tsx-*.pipe`, rerun the same build using Codex's sandbox escalation mechanism. Do not change the build scripts or skip validation to work around this environment restriction.
+- コードを変更したら、`pnpm biome check --fix`、`direnv exec . pnpm build` の順に実行する。
+- GitHub Packages の認証設定はユーザーの `~/.npmrc` に置く。`.envrc` のトークンは `//npm.pkg.github.com/:_authToken=${GITHUB_PACKAGE_TOKEN}` で参照する。
+- Codex Desktop で `node` が見つからない場合は、`load_workspace_dependencies` が返す Node.js と補助コマンドのディレクトリを `PATH` の先頭に加える。`tsx` のソケット作成が `listen EPERM` で失敗した場合は、サンドボックス外での実行許可を申請し、同じビルドコマンドを再実行する。
