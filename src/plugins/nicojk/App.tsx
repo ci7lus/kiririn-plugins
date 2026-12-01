@@ -125,14 +125,33 @@ function getProgramStartAt(playable: Playable) {
 	return playable.program?.startAt || playable.initialNetworkTime || 0;
 }
 
+export function getCommentSourceQueryTime(
+	playable: Playable,
+	isRecorded: boolean,
+	playerTime: number,
+) {
+	if (!isRecorded) return Math.floor(Date.now() / 1000);
+	const { startAt, duration } = getBaseTiming(playable);
+	return (
+		startAt +
+		Math.min(
+			Math.max(playerTime || Math.floor(duration / 2), 1),
+			Math.max(duration - 1, 1),
+		)
+	);
+}
+
 export function getCommentSourceResolutionKey(
 	playable: Playable,
 	isRecorded: boolean,
 	jkId: string,
 ) {
 	const { startAt, duration } = getBaseTiming(playable);
-	// 番組情報だけの更新では取得済みコメントを破棄せず、再生範囲とサービスで判定する。
-	return `${playable.id}:${isRecorded ? "recorded" : "live"}:${startAt}:${duration}:${playable.service?.serviceId || 0}:${playable.service?.networkId || 0}:${jkId}`;
+	const playbackKey = `${playable.id}:${isRecorded ? "recorded" : "live"}:${startAt}:${duration}:${playable.service?.serviceId || 0}:${playable.service?.networkId || 0}:${jkId}`;
+	// 録画は再生範囲を維持し、ライブは番組の切り替わりでも同時放送ソースを更新する。
+	return isRecorded
+		? playbackKey
+		: `${playbackKey}:${playable.program?.startAt || 0}:${playable.program?.eventId ?? ""}`;
 }
 
 export function buildPrimarySource(
@@ -2012,14 +2031,11 @@ export default function App() {
 					data.sourceResolutionToken = sourceResolutionToken;
 					const currentPlayableId = p.id;
 					const isSeekable = effectiveIsSeekable;
-					const programStartAt = getProgramStartAt(p);
-					const queryTime = effectiveIsSeekable
-						? programStartAt +
-							Math.min(
-								Math.max(status?.time || Math.floor(duration / 2), 1),
-								Math.max(duration - 1, 1),
-							)
-						: Math.floor(Date.now() / 1000);
+					const queryTime = getCommentSourceQueryTime(
+						p,
+						effectiveIsSeekable,
+						status?.time || 0,
+					);
 
 					resolveCommentSources({
 						primaryChannel: data.primaryChannel,
