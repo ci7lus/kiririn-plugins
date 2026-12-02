@@ -253,7 +253,7 @@ test("passive mode connects without opening sockets or fetching streams", () => 
 	}
 });
 
-test("receives anonymous NDGR comments through the shared client boundary", async () => {
+test("receives anonymous NDGR comments through the shared client boundary", async (t) => {
 	FakeWebSocket.instances = [];
 	const originalWebSocket = globalThis.WebSocket;
 	const originalFetch = globalThis.fetch;
@@ -281,7 +281,7 @@ test("receives anonymous NDGR comments through the shared client boundary", asyn
 	const next = frame(
 		Uint8Array.from(ChunkedEntry.encode({ next: { at: 123 } }).finish()),
 	);
-	const page = `<script id="embedded-data" data-props='{"program":{"nicoliveProgramId":"lv1","vposBaseTime":1700000000},"site":{"relive":{"webSocketUrl":"wss://example.test/watch"}}}'></script>`;
+	const page = `<script id="embedded-data" data-props='{"program":{"nicoliveProgramId":"lv1","title":"現在の枠 &amp; 番組","vposBaseTime":1700000000},"site":{"relive":{"webSocketUrl":"wss://example.test/watch"}}}'></script>`;
 	const requests: string[] = [];
 	(
 		globalThis as typeof globalThis & { WebSocket: typeof FakeWebSocket }
@@ -311,12 +311,19 @@ test("receives anonymous NDGR comments through the shared client boundary", asyn
 
 	try {
 		const client = new NiconicoCommentClient();
+		t.after(() => client.disconnect());
 		const comments: unknown[] = [];
 		const statuses: string[] = [];
 		client.onStatusUpdate((status) => statuses.push(status));
 		client.onComment((comment) => comments.push(comment));
 		client.connect(source());
 		await new Promise((resolve) => setTimeout(resolve, 0));
+		assert.deepEqual(client.sourceTitles.get(), [
+			{
+				title: "現在の枠 & 番組",
+				url: "https://live.nicovideo.jp/watch/lv1",
+			},
+		]);
 		const socket = FakeWebSocket.instances[0];
 		assert.ok(socket);
 		socket.open();
@@ -348,9 +355,14 @@ test("receives anonymous NDGR comments through the shared client boundary", asyn
 			premium: 0,
 			anonymity: 1,
 			origin: "ws",
+			source: {
+				title: "現在の枠 & 番組",
+				url: "https://live.nicovideo.jp/watch/lv1",
+			},
 		});
 		client.disconnect();
 		assert.equal(client.getStatus(), "disconnected");
+		assert.deepEqual(client.sourceTitles.get(), []);
 	} finally {
 		globalThis.fetch = originalFetch;
 		Date.now = originalDateNow;

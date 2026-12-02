@@ -15,6 +15,7 @@ const EXPECTED_PAGE: NiconicoWatchPage = {
 	requestedUrl: REQUESTED_URL,
 	finalUrl: FINAL_URL,
 	programId: "lv123456789",
+	programTitle: "テスト & 番組",
 	vposBaseTime: 1_700_000_000,
 	webSocketUrl: "wss://example.test/watch/lv123456789",
 };
@@ -23,6 +24,7 @@ function watchPageHtml(overrides: Record<string, unknown> = {}) {
 	const props = {
 		program: {
 			nicoliveProgramId: "lv123456789",
+			title: "テスト & 番組",
 			vposBaseTime: 1_700_000_000,
 		},
 		site: {
@@ -41,6 +43,7 @@ function mobileWatchPageHtml() {
 			watchInformation: {
 				program: {
 					id: "lv123456789",
+					title: "モバイル放送",
 					vposBaseTime: 1_700_000_000_000,
 				},
 				playerParams: {
@@ -124,11 +127,29 @@ test("iOSのinitial-stateから番組情報とWebSocket URLを抽出する", () 
 			requestedUrl: MOBILE_FINAL_URL,
 			finalUrl: MOBILE_FINAL_URL,
 			programId: "lv123456789",
+			programTitle: "モバイル放送",
 			vposBaseTime: 1_700_000_000,
 			webSocketUrl:
 				"wss://example.test/watch/lv123456789?audience_token=fixture",
 		},
 	);
+});
+
+test("番組タイトルが欠けていても接続情報を取得できる", () => {
+	for (const title of [undefined, null, 42, "", "   "]) {
+		const page = parseNiconicoWatchPageHtml(
+			watchPageHtml({
+				program: {
+					nicoliveProgramId: "lv123456789",
+					vposBaseTime: 1_700_000_000,
+					title,
+				},
+			}),
+			FINAL_URL,
+		);
+		assert.equal(page.programId, "lv123456789");
+		assert.equal(page.programTitle, null);
+	}
 });
 
 test("非有限または正でない vposBaseTime を拒否する", () => {

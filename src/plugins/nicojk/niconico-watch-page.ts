@@ -2,6 +2,7 @@ export interface NiconicoWatchPage {
 	requestedUrl: string;
 	finalUrl: string;
 	programId: string;
+	programTitle: string | null;
 	vposBaseTime: number;
 	webSocketUrl: string;
 }
@@ -176,6 +177,7 @@ function normalizeVposBaseTime(value: unknown) {
 interface EmbeddedProps {
 	program?: {
 		nicoliveProgramId?: unknown;
+		title?: unknown;
 		vposBaseTime?: unknown;
 	};
 	site?: {
@@ -187,6 +189,7 @@ interface EmbeddedProps {
 		watchInformation?: {
 			program?: {
 				id?: unknown;
+				title?: unknown;
 				vposBaseTime?: unknown;
 			};
 			playerParams?: {
@@ -247,6 +250,13 @@ export function parseNiconicoWatchPageHtml(
 		requestedUrl: finalUrl,
 		finalUrl,
 		programId,
+		programTitle:
+			[
+				props?.program?.title,
+				props?.pageContents?.watchInformation?.program?.title,
+			]
+				.find(isNonEmptyString)
+				?.trim() || null,
 		vposBaseTime: normalizeVposBaseTime(baseTime),
 		webSocketUrl,
 	};

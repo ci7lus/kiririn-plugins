@@ -466,7 +466,7 @@ export default function OptionsPage() {
 					<div className="mb-4 rounded-md border border-gray-700 bg-[#1f1f1f] p-3">
 						<label className="flex flex-col gap-2">
 							<span className="text-sm font-medium text-gray-100">
-								ライブコメント取得元
+								ニコニコ実況のライブ取得元
 							</span>
 							<select
 								value={settings.liveCommentSource}
@@ -489,6 +489,25 @@ export default function OptionsPage() {
 								ライブ放送にのみ適用されます。録画再生では引き続き nx-jikkyo
 								を使用します。
 							</span>
+						</label>
+					</div>
+
+					<div className="mb-4 rounded-md border border-gray-700 bg-[#1f1f1f] p-3">
+						<label className="flex items-center gap-2 text-sm text-gray-100">
+							<input
+								type="checkbox"
+								checked={settings.fiveChLiveEnabled}
+								onChange={(event) =>
+									syncSettings(
+										saveSettings({
+											...settings,
+											fiveChLiveEnabled: event.target.checked,
+										}),
+									)
+								}
+								className="form-checkbox h-5 w-5 shrink-0"
+							/>
+							ライブ視聴時に5chの実況を取得する
 						</label>
 					</div>
 
@@ -568,10 +587,10 @@ export default function OptionsPage() {
 								}
 								className="form-checkbox h-5 w-5 shrink-0"
 							/>
-							5chログを取得する
+							録画再生時に2chの過去ログを取得する
 						</label>
 						<p className="mt-2 text-xs leading-relaxed text-gray-400">
-							過去ログ再生時にMiyouから5ch実況ログを取得します。利用にはモリタポアカウントが必要です。
+							過去ログの取得にはモリタポアカウントが必要です。
 						</p>
 						<div className="mt-3 grid gap-3 sm:grid-cols-2">
 							<label className="flex flex-col gap-2">
@@ -601,7 +620,7 @@ export default function OptionsPage() {
 							type="submit"
 							className="mt-3 rounded bg-indigo-600 px-3 py-2 text-sm text-white hover:bg-indigo-500"
 						>
-							5ch設定を保存
+							2ch設定を保存
 						</button>
 					</form>
 				</div>

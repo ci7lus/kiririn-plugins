@@ -1,7 +1,8 @@
 import { LiveCommentVposClock, type NiconicoComment } from "./comment-client";
-import type {
-	ConnectionStatus,
-	LiveCommentClient,
+import {
+	type ConnectionStatus,
+	type LiveCommentClient,
+	LiveSourceTitles,
 } from "./live-comment-client";
 import {
 	type DecodedChat,
@@ -187,6 +188,7 @@ export function modifierToMail(modifier: DecodedChat["modifier"]): string[] {
 }
 
 export class NiconicoCommentClient implements LiveCommentClient {
+	public readonly sourceTitles = new LiveSourceTitles();
 	private readonly retryPolicy: NdgrRetryPolicy;
 	private readonly timeoutPolicy: NdgrTimeoutPolicy;
 	private readonly random: () => number;
@@ -223,6 +225,7 @@ export class NiconicoCommentClient implements LiveCommentClient {
 		this.sourceKey = source.key;
 		this.updateStatus("connecting");
 		this.setupBroadcastChannel(source.key);
+		this.sourceTitles.connect(`nicojk_niconico_titles_${source.key}`);
 		if (!source.nicoliveCommunityId) {
 			this.updateStatus("error");
 			return;
@@ -291,6 +294,7 @@ export class NiconicoCommentClient implements LiveCommentClient {
 		this.bc?.close();
 		this.bc = null;
 		this.sourceKey = null;
+		this.sourceTitles.disconnect();
 		this.updateStatus("disconnected");
 	}
 
@@ -334,6 +338,16 @@ export class NiconicoCommentClient implements LiveCommentClient {
 				// URL を再利用すると、失効後に回復できなくなる。
 				const page = await resolveNiconicoWatchPage(source.nicoliveCommunityId);
 				if (!this.isCurrent(generation) || signal.aborted) return;
+				this.sourceTitles.update(
+					page.programTitle
+						? [
+								{
+									title: page.programTitle,
+									url: `https://live.nicovideo.jp/watch/${encodeURIComponent(page.programId)}`,
+								},
+							]
+						: [],
+				);
 				const viewUri = await this.openWatchSocket(
 					page.webSocketUrl,
 					sessionController.signal,
@@ -695,6 +709,7 @@ export class NiconicoCommentClient implements LiveCommentClient {
 		const absoluteSeconds = vposBaseTime + chat.vpos / 100;
 		const date = Math.floor(absoluteSeconds);
 		const dateUsec = Math.round((absoluteSeconds - date) * 1_000_000);
+		const source = this.sourceTitles.get()[0];
 		return {
 			id: chat.no,
 			no: chat.no,
@@ -707,6 +722,7 @@ export class NiconicoCommentClient implements LiveCommentClient {
 			premium: 0,
 			anonymity: 1,
 			origin: "ws",
+			...(source ? { source } : {}),
 		};
 	}
 

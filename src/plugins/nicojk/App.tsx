@@ -14,7 +14,11 @@ import {
 } from "./comment-client";
 import { markLiveDuplicateComments } from "./comment-dedupe";
 import { buildStableCommentId } from "./comment-id";
-import { getCommentSourceKeys } from "./comment-source";
+import {
+	getCommentSourceKey,
+	getCommentSourceKeys,
+	getCommentSourceOrdinals,
+} from "./comment-source";
 import OptionsPage from "./components/OptionsPage";
 import OverlayPage from "./components/OverlayPage";
 import PanelPage from "./components/PanelPage";
@@ -23,12 +27,16 @@ import {
 	getChannelDefinition,
 	type NicoJKChannelDefinition,
 } from "./definitions";
+import { FiveChLiveCommentClient } from "./fivech-live-comment-client";
 import {
 	type InterruptedSourceInfo,
 	type KakologFetchProgress,
 	KakologManager,
 } from "./kakolog-manager";
-import type { LiveCommentClient } from "./live-comment-client";
+import type {
+	LiveCommentClient,
+	LiveSourceTitleMap,
+} from "./live-comment-client";
 import {
 	clearMiyouAuth,
 	getMiyouSettingsSignature,
@@ -41,6 +49,8 @@ import {
 } from "./ng-settings";
 import { NiconicoCommentClient } from "./niconico-comment-client";
 import {
+	buildSource,
+	getChannelSourceId,
 	type ResolvedCommentSource,
 	type ResolvedCommentSources,
 	resolveCommentSources,
@@ -159,38 +169,33 @@ export function buildPrimarySource(
 	startAt: number,
 	programStartAt: number,
 	duration: number,
+	isLive = false,
 ): ResolvedCommentSource | null {
-	if (!channel.jkId) {
-		return null;
-	}
-
-	return {
-		key: `primary:${channel.jkId}:${channel.syobocalId || "na"}:${startAt}`,
-		kind: "primary",
-		jkId: channel.jkId,
-		channelName: channel.name,
-		nicoliveCommunityId: channel.nicoliveCommunityIds?.[0],
-		miyouChannel: channel.miyoutvId,
-		syobocalId: channel.syobocalId,
+	const source = buildSource(
+		channel,
+		"primary",
 		startAt,
-		endAt: startAt + duration,
-		programStartAt,
-	};
+		startAt + duration,
+		isLive,
+	);
+	return source && { ...source, programStartAt };
 }
 
 function toContextSource(
 	source: ResolvedCommentSource,
-	interrupted: boolean,
+	isLive: boolean,
 ): NicoJKSourceContext {
 	return {
 		key: source.key,
 		jkId: source.jkId,
 		channelName: source.channelName,
 		kind: source.kind,
-		miyouChannel: source.miyouChannel,
+		miyouChannel: isLive ? undefined : source.miyouChannel,
+		hasFiveChLive:
+			isLive && getLiveTransports(source, getSettings()).includes("5ch"),
 		startAt: source.startAt,
 		endAt: source.endAt,
-		interrupted,
+		interrupted: false,
 	};
 }
 
@@ -199,7 +204,7 @@ function buildJkContext(
 	sources: ResolvedCommentSource[],
 	startAt: number,
 	duration: number,
-	interruptedSourceKeys?: Set<string>,
+	isLive = false,
 ): NicoJKContext {
 	return {
 		jkId: primarySource.jkId,
@@ -207,9 +212,7 @@ function buildJkContext(
 		startAt,
 		endAt: startAt + duration,
 		programStartAt: primarySource.programStartAt ?? startAt,
-		sources: sources.map((s) =>
-			toContextSource(s, interruptedSourceKeys?.has(s.key) || false),
-		),
+		sources: sources.map((s) => toContextSource(s, isLive)),
 	};
 }
 
@@ -286,14 +289,16 @@ function applyPrimarySource(
 	primarySource: ResolvedCommentSource,
 	startAt: number,
 	duration: number,
+	isLive: boolean,
 ) {
 	data.liveSources = [primarySource];
-	data.replaySources = [primarySource];
+	data.replaySources = primarySource.jkId ? [primarySource] : [];
 	data.jkContext = buildJkContext(
 		primarySource,
 		[primarySource],
 		startAt,
 		duration,
+		isLive,
 	);
 	data.visibleSourceKeys = normalizeVisibleSourceKeys(
 		data.visibleSourceKeys,
@@ -311,23 +316,64 @@ export function applyResolvedSources(
 	const nextLiveSources = [resolved.primary, ...resolved.liveSources];
 	if (!isSeekable) {
 		data.comments = data.comments.flatMap((comment) => {
-			const previousSource = data.liveSources[comment.sourceOrdinal || 0];
-			const nextOrdinal = nextLiveSources.findIndex(
-				(source) => source.key === previousSource?.key,
-			);
-			return nextOrdinal < 0 ? [] : [scopeLiveComment(comment, nextOrdinal)];
+			const nextOrdinals = getCommentSourceOrdinals(comment)
+				.flatMap((ordinal) => {
+					const previousSource = data.liveSources[ordinal];
+					const nextOrdinal = nextLiveSources.findIndex(
+						(source) => source.key === previousSource?.key,
+					);
+					return nextOrdinal < 0 ? [] : [nextOrdinal];
+				})
+				.sort((left, right) => left - right);
+			const nextOrdinal = nextOrdinals[0];
+			if (nextOrdinal == null) return [];
+			return [
+				scopeLiveComment(
+					comment.origin === "5ch"
+						? { ...comment, sourceOrdinals: nextOrdinals }
+						: comment,
+					nextOrdinal,
+				),
+			];
 		});
 	}
 	data.liveSources = nextLiveSources;
 	data.replaySources = isSeekable
 		? [resolved.primary, ...resolved.replaySources]
-		: [resolved.primary];
+		: resolved.primary.jkId
+			? [resolved.primary]
+			: [];
 	data.jkContext = buildJkContext(
 		resolved.primary,
 		isSeekable ? data.replaySources : data.liveSources,
 		startAt,
 		duration,
+		!isSeekable,
 	);
+	data.visibleSourceKeys = normalizeVisibleSourceKeys(
+		data.visibleSourceKeys,
+		data.jkContext,
+	);
+}
+
+export function refreshLiveSourceAvailability(data: PlayerData) {
+	if (!data.jkContext) return;
+	const settings = getSettings();
+	const sourcesByKey = new Map(
+		data.liveSources.map((source) => [source.key, source]),
+	);
+	data.jkContext = {
+		...data.jkContext,
+		sources: data.jkContext.sources.map((source) => {
+			const resolved = sourcesByKey.get(source.key);
+			return {
+				...source,
+				hasFiveChLive: Boolean(
+					resolved && getLiveTransports(resolved, settings).includes("5ch"),
+				),
+			};
+		}),
+	};
 	data.visibleSourceKeys = normalizeVisibleSourceKeys(
 		data.visibleSourceKeys,
 		data.jkContext,
@@ -500,7 +546,7 @@ function getChannelDisplayState(
 		});
 	}
 
-	if (!data.primaryChannel.jkId) {
+	if (!getChannelSourceId(data.primaryChannel, !isRecorded)) {
 		return createChannelDisplayState({
 			message: "このチャンネルに紐づく実況IDがありません",
 			isLoading: false,
@@ -591,16 +637,33 @@ function aggregateConnectionStatuses(
 	return "disconnected";
 }
 
+type LiveTransport = LiveCommentSource | "5ch";
+
+export function getLiveTransports(
+	source: ResolvedCommentSource,
+	settings: Pick<
+		ReturnType<typeof getSettings>,
+		"liveCommentSource" | "fiveChLiveEnabled"
+	>,
+) {
+	const modes: LiveTransport[] = [];
+	if (source.jkId) modes.push(settings.liveCommentSource);
+	if (settings.fiveChLiveEnabled && source.fiveChBoards?.length)
+		modes.push("5ch");
+	return modes;
+}
+
 export function getLiveClientKey(
-	mode: LiveCommentSource,
+	mode: LiveTransport,
 	source: ResolvedCommentSource,
 ) {
 	return `${mode}:${source.key}`;
 }
 
 export function createLiveCommentClient(
-	mode: LiveCommentSource,
+	mode: LiveTransport,
 ): LiveCommentClient {
+	if (mode === "5ch") return new FiveChLiveCommentClient();
 	return mode === "niconico"
 		? new NiconicoCommentClient()
 		: new CommentClient();
@@ -613,12 +676,15 @@ function scopeLiveComment(
 	return {
 		...comment,
 		sourceOrdinal,
-		id: buildStableCommentId({
-			seconds: comment.date,
-			microseconds: comment.date_usec,
-			no: comment.no,
-			sourceOrdinal,
-		}),
+		id:
+			comment.origin === "5ch"
+				? comment.id
+				: buildStableCommentId({
+						seconds: comment.date,
+						microseconds: comment.date_usec,
+						no: comment.no,
+						sourceOrdinal,
+					}),
 	};
 }
 
@@ -631,7 +697,23 @@ function compareComments(left: NiconicoComment, right: NiconicoComment) {
 	);
 }
 
-function mergeComments(
+function mergeLiveSourceMembership(
+	existing: NiconicoComment,
+	incoming: NiconicoComment,
+) {
+	if (existing.origin !== "5ch" || incoming.origin !== "5ch") return existing;
+	const sourceOrdinals = [
+		...new Set([
+			...getCommentSourceOrdinals(existing),
+			...getCommentSourceOrdinals(incoming),
+		]),
+	].sort((left, right) => left - right);
+	if (sourceOrdinals.length === getCommentSourceOrdinals(existing).length)
+		return existing;
+	return { ...existing, sourceOrdinal: sourceOrdinals[0], sourceOrdinals };
+}
+
+export function mergeComments(
 	existing: NiconicoComment[],
 	incoming: NiconicoComment[],
 	maxCount?: number,
@@ -645,8 +727,15 @@ function mergeComments(
 	// for every incoming message.
 	if (incoming.length === 1) {
 		const comment = incoming[0];
-		if (!comment || existing.some((item) => item.id === comment.id)) {
-			return existing;
+		if (!comment) return existing;
+		const existingIndex = existing.findIndex((item) => item.id === comment.id);
+		const previous = existing[existingIndex];
+		if (previous) {
+			const combined = mergeLiveSourceMembership(previous, comment);
+			if (combined === previous) return existing;
+			const merged = existing.slice();
+			merged[existingIndex] = combined;
+			return merged;
 		}
 
 		let insertAt = existing.length;
@@ -675,12 +764,15 @@ function mergeComments(
 
 	const merged = [...existing, ...incoming].sort(compareComments);
 	const deduped: NiconicoComment[] = [];
-	const seen = new Set<number>();
+	const seen = new Map<number, number>();
 	for (const comment of merged) {
-		if (seen.has(comment.id)) {
+		const previousIndex = seen.get(comment.id);
+		const previous = previousIndex == null ? undefined : deduped[previousIndex];
+		if (previous && previousIndex != null) {
+			deduped[previousIndex] = mergeLiveSourceMembership(previous, comment);
 			continue;
 		}
-		seen.add(comment.id);
+		seen.set(comment.id, deduped.length);
 		deduped.push(comment);
 	}
 
@@ -697,6 +789,7 @@ interface OverlaySnapshot {
 	jkContext: NicoJKContext | null;
 	channelDisplayState: ChannelDisplayState;
 	wsStatus: ConnectionStatus;
+	liveSourceTitles: LiveSourceTitleMap;
 	isLive: boolean;
 	interruptedSources: InterruptedSourceInfo[];
 }
@@ -805,6 +898,9 @@ export default function App() {
 	const [playbackState, setPlaybackState] =
 		useState<PlayerPlaybackState | null>(null);
 	const [wsStatus, setWsStatus] = useState<ConnectionStatus>("disconnected");
+	const [liveSourceTitles, setLiveSourceTitles] = useState<LiveSourceTitleMap>(
+		{},
+	);
 	const [panelIsLive, setPanelIsLive] = useState(false);
 	const [interruptedSources, setInterruptedSources] = useState<
 		InterruptedSourceInfo[]
@@ -840,6 +936,7 @@ export default function App() {
 		EMPTY_CHANNEL_DISPLAY_STATE,
 	);
 	const wsStatusRef = useRef<ConnectionStatus>("disconnected");
+	const liveSourceTitlesRef = useRef<LiveSourceTitleMap>({});
 	const interruptedSourcesRef = useRef<InterruptedSourceInfo[]>([]);
 	const overlayIsLiveRef = useRef(false);
 	const playersDataRef = useRef<Map<string, PlayerData>>(new Map());
@@ -852,6 +949,7 @@ export default function App() {
 		syobocalEnabled: getSettings().syobocalEnabled,
 		replaySessionLimit: getSettings().replaySessionLimit,
 	});
+	const fiveChLiveEnabledRef = useRef(getSettings().fiveChLiveEnabled);
 	const miyouSettingsSignatureRef = useRef(
 		getMiyouSettingsSignature(getSettings()),
 	);
@@ -885,6 +983,10 @@ export default function App() {
 	}, [wsStatus]);
 
 	useEffect(() => {
+		liveSourceTitlesRef.current = liveSourceTitles;
+	}, [liveSourceTitles]);
+
+	useEffect(() => {
 		interruptedSourcesRef.current = interruptedSources;
 	}, [interruptedSources]);
 
@@ -899,6 +1001,7 @@ export default function App() {
 		setJkContext(snapshot.jkContext);
 		setChannelDisplayState(snapshot.channelDisplayState);
 		setWsStatus(snapshot.wsStatus);
+		setLiveSourceTitles(snapshot.liveSourceTitles || {});
 		setPanelIsLive(snapshot.isLive);
 		setInterruptedSources(snapshot.interruptedSources || []);
 	}, []);
@@ -914,6 +1017,7 @@ export default function App() {
 			setJkContext(null);
 			setChannelDisplayState(displayState);
 			setWsStatus("disconnected");
+			setLiveSourceTitles({});
 			setPanelIsLive(isLive);
 			setInterruptedSources([]);
 		},
@@ -1027,6 +1131,7 @@ export default function App() {
 					jkContext: jkContextRef.current,
 					channelDisplayState: channelDisplayStateRef.current,
 					wsStatus: wsStatusRef.current,
+					liveSourceTitles: liveSourceTitlesRef.current,
 					isLive: overlayIsLiveRef.current,
 					interruptedSources: interruptedSourcesRef.current,
 				},
@@ -1153,6 +1258,7 @@ export default function App() {
 				jkContext,
 				channelDisplayState,
 				wsStatus,
+				liveSourceTitles,
 				isLive: getEffectiveIsLiveBySeekable(
 					targetPlayableIsSeekable,
 					targetData,
@@ -1168,6 +1274,7 @@ export default function App() {
 		jkContext,
 		channelDisplayState,
 		wsStatus,
+		liveSourceTitles,
 		interruptedSources,
 		targetPlayableId,
 		targetPlayableIsSeekable,
@@ -1266,16 +1373,34 @@ export default function App() {
 		const initialArea = syncArea();
 		console.log(`[NicoJK][#${instanceId}] Initial area:`, initialArea);
 
+		const getPlayerSourceTitles = (data?: PlayerData): LiveSourceTitleMap => {
+			const titles: LiveSourceTitleMap = {};
+			for (const source of data?.liveSources || []) {
+				for (const mode of getLiveTransports(source, getSettings())) {
+					if (mode !== "niconico" && mode !== "5ch") continue;
+					const sourceTitles = clientsRef.current
+						.get(getLiveClientKey(mode, source))
+						?.sourceTitles?.get();
+					if (sourceTitles?.length) {
+						titles[getCommentSourceKey(source.key, mode)] = sourceTitles;
+					}
+				}
+			}
+			return titles;
+		};
+
 		const getPlayerWsStatus = (data?: PlayerData): ConnectionStatus => {
 			if (!data || data.liveSources.length === 0) {
 				return "disconnected";
 			}
 			return aggregateConnectionStatuses(
-				data.liveSources.map(
-					(source) =>
-						clientsRef.current
-							.get(getLiveClientKey(liveCommentSourceRef.current, source))
-							?.getStatus() || "disconnected",
+				data.liveSources.flatMap((source) =>
+					getLiveTransports(source, getSettings()).map(
+						(mode) =>
+							clientsRef.current
+								.get(getLiveClientKey(mode, source))
+								?.getStatus() ?? "disconnected",
+					),
 				),
 			);
 		};
@@ -1310,19 +1435,47 @@ export default function App() {
 			const nextSource = settings.liveCommentSource;
 			if (nextSource !== liveCommentSourceRef.current) {
 				liveCommentSourceRef.current = nextSource;
-				for (const client of clientsRef.current.values()) client.disconnect();
-				clientsRef.current.clear();
+				for (const [key, client] of clientsRef.current) {
+					if (key.startsWith("5ch:")) continue;
+					client.disconnect();
+					clientsRef.current.delete(key);
+				}
 
 				for (const [playerID, data] of playersDataRef.current.entries()) {
 					const playable = bridge.getPlayable(playerID);
 					if (!playable || !getEffectiveIsLive(playable, data)) continue;
-					data.comments = [];
+					data.comments = data.comments.filter(
+						(comment) => comment.origin === "5ch",
+					);
 					if (targetPlayableRef.current?.playerID === playerID) {
 						syncTargetState(playerID);
 					}
 				}
 				if (targetPlayableRef.current) setWsStatus("disconnected");
 			}
+
+			if (fiveChLiveEnabledRef.current && !settings.fiveChLiveEnabled) {
+				for (const [key, client] of clientsRef.current) {
+					if (!key.startsWith("5ch:")) continue;
+					client.disconnect();
+					clientsRef.current.delete(key);
+				}
+				for (const [playerID, data] of playersDataRef.current) {
+					if (!getEffectiveIsLive(bridge.getPlayable(playerID), data)) continue;
+					data.comments = data.comments.filter(
+						(comment) => comment.origin !== "5ch",
+					);
+				}
+			}
+			if (fiveChLiveEnabledRef.current !== settings.fiveChLiveEnabled) {
+				for (const [playerID, data] of playersDataRef.current) {
+					if (!getEffectiveIsLive(bridge.getPlayable(playerID), data)) continue;
+					refreshLiveSourceAvailability(data);
+					if (targetPlayableRef.current?.playerID === playerID)
+						syncTargetState(playerID);
+				}
+			}
+			fiveChLiveEnabledRef.current = settings.fiveChLiveEnabled;
 
 			const nextMiyouSignature = getMiyouSettingsSignature(settings);
 			if (nextMiyouSignature === miyouSettingsSignatureRef.current) return;
@@ -1381,6 +1534,7 @@ export default function App() {
 			setJkContext(data?.jkContext || null);
 			setChannelDisplayState(getChannelDisplayState(currentPlayable, data));
 			setWsStatus(getPlayerWsStatus(data));
+			setLiveSourceTitles(isLive ? getPlayerSourceTitles(data) : {});
 			setHasDisplayCandidates(getHasDisplayCandidates(data, isLive));
 			setRecordedCommentsReady(Boolean(data?.recordedCommentsReady));
 			setIsLoadingRecordedComments(Boolean(data?.isLoadingRecordedComments));
@@ -1680,6 +1834,9 @@ export default function App() {
 				setJkContext(data?.jkContext || null);
 				setChannelDisplayState(getChannelDisplayState(targetP, data));
 				setWsStatus(getPlayerWsStatus(data));
+				setLiveSourceTitles(
+					getEffectiveIsLive(targetP, data) ? getPlayerSourceTitles(data) : {},
+				);
 				setHasDisplayCandidates(
 					getHasDisplayCandidates(data, getEffectiveIsLive(targetP, data)),
 				);
@@ -1857,6 +2014,7 @@ export default function App() {
 						setJkContext(null);
 						setChannelDisplayState(getChannelDisplayState(p, data));
 						setWsStatus("disconnected");
+						setLiveSourceTitles({});
 					}
 				}
 
@@ -1880,7 +2038,7 @@ export default function App() {
 					syncTargetState(p.playerID);
 					continue;
 				}
-				const channelLookupKey = `${service.serviceId}:${service.networkId || 0}`;
+				const channelLookupKey = `${service.serviceId}:${service.networkId || 0}:${effectiveIsLive}`;
 
 				if (data.channelLookupKey !== channelLookupKey) {
 					data.channelLookupKey = channelLookupKey;
@@ -1905,7 +2063,7 @@ export default function App() {
 					const lookupStartAt = startAt;
 					const lookupProgramStartAt = getProgramStartAt(p);
 					const lookupDuration = duration;
-					const lookupIsSeekable = p.isSeekable;
+					const lookupIsSeekable = effectiveIsSeekable;
 					syncTargetState(p.playerID);
 					getChannelDefinition(service.serviceId, service.networkId || 0).then(
 						(channel) => {
@@ -1920,22 +2078,24 @@ export default function App() {
 
 							latest.primaryChannel = channel;
 							latest.isLookingUpChannel = false;
-							if (channel?.jkId) {
-								latest.areSourcesResolved = false;
-								const primarySource = buildPrimarySource(
+							const primarySource =
+								channel &&
+								buildPrimarySource(
 									channel,
 									lookupStartAt,
 									lookupProgramStartAt,
 									lookupDuration,
+									!lookupIsSeekable,
 								);
-								if (primarySource) {
-									applyPrimarySource(
-										latest,
-										primarySource,
-										lookupStartAt,
-										lookupDuration,
-									);
-								}
+							if (primarySource) {
+								latest.areSourcesResolved = false;
+								applyPrimarySource(
+									latest,
+									primarySource,
+									lookupStartAt,
+									lookupDuration,
+									!lookupIsSeekable,
+								);
 							} else {
 								latest.liveSources = [];
 								latest.replaySources = [];
@@ -1954,46 +2114,22 @@ export default function App() {
 					);
 				}
 
-				if (data.primaryChannel?.jkId) {
-					const fallbackPrimary = buildPrimarySource(
+				if (data.primaryChannel && !data.jkContext) {
+					const fallback = buildPrimarySource(
 						data.primaryChannel,
 						startAt,
 						getProgramStartAt(p),
 						duration,
+						effectiveIsLive,
 					);
-					if (fallbackPrimary) {
-						if (effectiveIsLive) {
-							if (data.liveSources.length === 0) {
-								data.liveSources = [fallbackPrimary];
-							}
-							if (data.replaySources.length === 0) {
-								data.replaySources = [fallbackPrimary];
-							}
-							if (!data.jkContext) {
-								data.jkContext = buildJkContext(
-									fallbackPrimary,
-									data.liveSources,
-									startAt,
-									duration,
-								);
-							}
-						} else {
-							if (data.liveSources.length === 0) {
-								data.liveSources = [fallbackPrimary];
-							}
-							if (data.replaySources.length === 0) {
-								data.replaySources = [fallbackPrimary];
-							}
-							if (!data.jkContext) {
-								data.jkContext = buildJkContext(
-									fallbackPrimary,
-									data.replaySources,
-									startAt,
-									duration,
-								);
-							}
-						}
-					}
+					if (fallback)
+						applyPrimarySource(
+							data,
+							fallback,
+							startAt,
+							duration,
+							effectiveIsLive,
+						);
 				}
 
 				// initialNetworkTime が後から届いたら表示基準を更新する。
@@ -2008,15 +2144,18 @@ export default function App() {
 					syncTargetState(p.playerID);
 				}
 
-				const sourceResolutionKey = data.primaryChannel?.jkId
+				const channelSourceId =
+					data.primaryChannel &&
+					getChannelSourceId(data.primaryChannel, effectiveIsLive);
+				const sourceResolutionKey = channelSourceId
 					? getCommentSourceResolutionKey(
 							p,
 							effectiveIsSeekable,
-							data.primaryChannel.jkId,
+							channelSourceId,
 						)
 					: null;
 				if (
-					data.primaryChannel?.jkId &&
+					data.primaryChannel &&
 					sourceResolutionKey &&
 					data.sourceResolutionKey !== sourceResolutionKey &&
 					!data.isResolvingSources
@@ -2097,58 +2236,54 @@ export default function App() {
 
 				if (effectiveIsLive) {
 					for (const source of data.liveSources) {
-						const clientKey = getLiveClientKey(
-							liveCommentSourceRef.current,
-							source,
-						);
-						if (clientsRef.current.has(clientKey)) {
-							continue;
-						}
-
-						const sourceKey = source.key;
-						const client = createLiveCommentClient(
-							liveCommentSourceRef.current,
-						);
-						client.onComment((c) => {
-							for (const [pid, pData] of playersDataRef.current.entries()) {
+						for (const mode of getLiveTransports(source, getSettings())) {
+							const key = getLiveClientKey(mode, source);
+							if (clientsRef.current.has(key)) continue;
+							const client = createLiveCommentClient(mode);
+							clientsRef.current.set(key, client);
+							client.onComment((comment) => {
+								const area = areaRef.current;
+								if (area?.type !== "overlay" || !area.playerID) return;
+								const latest = playersDataRef.current.get(area.playerID);
 								if (
-									!pData.liveSources.some(
-										(liveSource) => liveSource.key === sourceKey,
-									)
-								) {
-									continue;
-								}
-
-								const sourceOrdinal = pData.liveSources.findIndex(
-									(liveSource) => liveSource.key === sourceKey,
+									!latest ||
+									latest.wasSeekable ||
+									clientsRef.current.get(key) !== client
+								)
+									return;
+								const ordinal = latest.liveSources.findIndex(
+									(item) => item.key === source.key,
 								);
-								pData.comments = mergeComments(
-									pData.comments,
-									[scopeLiveComment(c, sourceOrdinal)],
+								if (ordinal < 0) return;
+								latest.comments = mergeComments(
+									latest.comments,
+									[scopeLiveComment(comment, ordinal)],
 									MAX_LIVE_COMMENTS,
 								);
-								if (targetPlayableRef.current?.playerID === pid) {
-									scheduleLiveTargetSync(pid);
+								if (targetPlayableRef.current?.playerID === area.playerID)
+									scheduleLiveTargetSync(area.playerID);
+							});
+							client.sourceTitles?.subscribe(() => {
+								const target = targetPlayableRef.current;
+								if (target && clientsRef.current.get(key) === client) {
+									setLiveSourceTitles(
+										getPlayerSourceTitles(
+											playersDataRef.current.get(target.playerID),
+										),
+									);
 								}
-							}
-						});
-						client.onStatusUpdate(() => {
-							const currentTarget = targetPlayableRef.current;
-							if (currentTarget) {
-								const currentData = playersDataRef.current.get(
-									currentTarget.playerID,
-								);
-								if (
-									currentData?.liveSources.some(
-										(liveSource) => liveSource.key === sourceKey,
-									)
-								) {
-									setWsStatus(getPlayerWsStatus(currentData));
-								}
-							}
-						});
-						client.connect(source);
-						clientsRef.current.set(clientKey, client);
+							});
+							client.onStatusUpdate(() => {
+								const target = targetPlayableRef.current;
+								if (target)
+									setWsStatus(
+										getPlayerWsStatus(
+											playersDataRef.current.get(target.playerID),
+										),
+									);
+							});
+							client.connect(source);
+						}
 					}
 					if (targetPlayableRef.current?.playerID === p.playerID) {
 						setWsStatus(getPlayerWsStatus(data));
@@ -2302,15 +2437,16 @@ export default function App() {
 			}
 
 			const activeClientKeys = new Set<string>();
-			for (const playable of playables) {
+			const currentSettings = getSettings();
+			for (const playable of playablesToManage) {
 				const playerData = playersDataRef.current.get(playable.playerID);
 				if (!getEffectiveIsLive(playable, playerData)) {
 					continue;
 				}
 				for (const source of playerData?.liveSources || []) {
-					activeClientKeys.add(
-						getLiveClientKey(liveCommentSourceRef.current, source),
-					);
+					for (const mode of getLiveTransports(source, currentSettings)) {
+						activeClientKeys.add(getLiveClientKey(mode, source));
+					}
 				}
 			}
 			for (const [clientKey, client] of clientsRef.current.entries()) {
@@ -2421,6 +2557,7 @@ export default function App() {
 					duration={targetPlayable ? getBaseTiming(targetPlayable).duration : 0}
 					playbackState={playbackState}
 					wsStatus={wsStatus}
+					liveSourceTitles={liveSourceTitles}
 					jkContext={jkContext}
 					channelDisplayState={channelDisplayState}
 					interruptedSources={interruptedSources}

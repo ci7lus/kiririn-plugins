@@ -8,11 +8,21 @@ export interface ChannelDefinition {
 	nicojkId?: number;
 	nicoliveCommunityIds?: string[];
 	miyoutvId?: string;
+	boardIds?: string[];
 	syobocalId?: number;
+}
+
+export interface FiveChBoardDefinition {
+	id: string;
+	name: string;
+	server: string;
+	board: string;
+	keywords?: string[];
 }
 
 export interface NicoJKChannelDefinition extends ChannelDefinition {
 	jkId: string | null;
+	fiveChBoards?: FiveChBoardDefinition[];
 }
 
 function normalizeNetworkId(networkId: number) {
@@ -22,9 +32,19 @@ function normalizeNetworkId(networkId: number) {
 function toNicoJKChannelDefinition(
 	channel: ChannelDefinition,
 ): NicoJKChannelDefinition {
+	const boardIds = new Set(channel.boardIds || []);
 	return {
 		...channel,
 		jkId: channel.nicojkId ? `jk${channel.nicojkId}` : null,
+		fiveChBoards: sayaDefinitions.boards
+			.filter((board) => boardIds.has(board.id))
+			.map((board) => ({
+				...board,
+				keywords:
+					"keywords" in board && Array.isArray(board.keywords)
+						? [...board.keywords]
+						: undefined,
+			})),
 	};
 }
 
@@ -35,6 +55,7 @@ export async function loadDefinitions(): Promise<ChannelDefinition[]> {
 		nicoliveCommunityIds: channel.nicoliveCommunityIds
 			? [...channel.nicoliveCommunityIds]
 			: undefined,
+		boardIds: channel.boardIds ? [...channel.boardIds] : undefined,
 	}));
 }
 

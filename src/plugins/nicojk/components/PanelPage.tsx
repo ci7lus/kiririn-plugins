@@ -27,16 +27,17 @@ import type { ConnectionStatus, NiconicoComment } from "../comment-client";
 import { isCommentNGBySettings } from "../comment-dedupe";
 import {
 	COMMENT_SOURCE_ORIGIN_LABELS,
-	COMMENT_SOURCE_ORIGINS,
-	type CommentSourceOrigin,
 	getCommentSourceKey,
-	getCommentSourceKeyForComment,
 	getCommentSourceKeys,
+	getCommentSourceOrdinals,
 	getCommentSourceOrigin,
+	getSourceOrigins,
+	isCommentVisibleForSource,
 	toggleCommentSourceGroupVisibility,
 } from "../comment-source";
 import type { NicoJKContext } from "../context";
 import type { InterruptedSourceInfo } from "../kakolog-manager";
+import type { LiveSourceTitleMap } from "../live-comment-client";
 import {
 	addNGCommand,
 	addNGId,
@@ -63,6 +64,7 @@ interface Props {
 	duration: number;
 	playbackState: PlayerPlaybackState | null;
 	wsStatus?: ConnectionStatus;
+	liveSourceTitles: LiveSourceTitleMap;
 	jkContext: NicoJKContext | null;
 	channelDisplayState: {
 		message: string | null;
@@ -99,6 +101,21 @@ const SOURCE_KIND_BADGE_CLASSES: Record<
 	replay: "border-emerald-500/40 bg-emerald-500/15 text-emerald-200",
 };
 
+function createSourceCounts() {
+	return {
+		total: { count: 0, ng: 0 },
+		niconico: { count: 0, ng: 0 },
+		miyou: { count: 0, ng: 0 },
+		"5ch": { count: 0, ng: 0 },
+	};
+}
+
+function channelLabel(source: Pick<NicoJKContext, "channelName" | "jkId">) {
+	return source.jkId
+		? `${source.channelName} (${source.jkId})`
+		: source.channelName;
+}
+
 export default function PanelPage({
 	comments,
 	visibleSourceKeys,
@@ -110,6 +127,7 @@ export default function PanelPage({
 	duration,
 	playbackState,
 	wsStatus,
+	liveSourceTitles,
 	jkContext,
 	channelDisplayState,
 	interruptedSources,
@@ -218,63 +236,27 @@ export default function PanelPage({
 	const activeSearchResultNumber =
 		activeSearchCommentIndex >= 0 ? activeSearchMatchIndex + 1 : 0;
 	const statusText = channelDisplayState.detail || channelDisplayState.message;
-	const commentOriginCounts = useMemo(() => {
-		let niconico = 0;
-		let miyou = 0;
-		let ng = 0;
-		for (const comment of comments) {
-			if (comment.origin === "miyou") {
-				miyou += 1;
-			} else {
-				niconico += 1;
-			}
-			if (isCommentNGBySettings(comment, settings)) {
-				ng += 1;
-			}
-		}
-		return { niconico, miyou, total: niconico + miyou, ng };
-	}, [comments, settings]);
-	const fetchedCommentCount = commentOriginCounts.total;
-	const ngCommentCount = commentOriginCounts.ng;
+	const fetchedCommentCount = comments.length;
+	const ngCommentCount = useMemo(
+		() =>
+			comments.filter((comment) => isCommentNGBySettings(comment, settings))
+				.length,
+		[comments, settings],
+	);
 	const sourceCommentCounts = useMemo(() => {
-		const counts = new Map<
-			number,
-			{
-				niconico: number;
-				miyou: number;
-				total: number;
-				ngNiconico: number;
-				ngMiyou: number;
-				ngTotal: number;
-			}
-		>();
+		const counts = new Map<number, ReturnType<typeof createSourceCounts>>();
 		for (const comment of comments) {
-			const isNG = isCommentNGBySettings(comment, settings);
-			const sourceOrdinal = Math.max(comment.sourceOrdinal || 0, 0);
-			const sourceCounts = counts.get(sourceOrdinal) || {
-				niconico: 0,
-				miyou: 0,
-				total: 0,
-				ngNiconico: 0,
-				ngMiyou: 0,
-				ngTotal: 0,
-			};
-			if (comment.origin === "miyou") {
-				sourceCounts.miyou += 1;
-				if (isNG) {
-					sourceCounts.ngMiyou += 1;
+			for (const ordinal of getCommentSourceOrdinals(comment)) {
+				const source = counts.get(ordinal) ?? createSourceCounts();
+				const feed = source[getCommentSourceOrigin(comment)];
+				source.total.count++;
+				feed.count++;
+				if (isCommentNGBySettings(comment, settings)) {
+					source.total.ng++;
+					feed.ng++;
 				}
-			} else {
-				sourceCounts.niconico += 1;
-				if (isNG) {
-					sourceCounts.ngNiconico += 1;
-				}
+				counts.set(ordinal, source);
 			}
-			sourceCounts.total += 1;
-			if (isNG) {
-				sourceCounts.ngTotal += 1;
-			}
-			counts.set(sourceOrdinal, sourceCounts);
 		}
 		return counts;
 	}, [comments, settings]);
@@ -631,8 +613,8 @@ export default function PanelPage({
 
 	const formatSourceLabel = (source: NicoJKContext["sources"][number]) => {
 		return isLive
-			? `${source.channelName} (${source.jkId})`
-			: `${source.channelName} (${source.jkId}) ${formatTimeRange(source.startAt, source.endAt)}`;
+			? channelLabel(source)
+			: `${channelLabel(source)} ${formatTimeRange(source.startAt, source.endAt)}`;
 	};
 
 	const formatPlaybackTime = (vpos: number) => {
@@ -738,9 +720,9 @@ export default function PanelPage({
 								<div className="flex min-w-0 flex-1 items-center gap-2">
 									<div
 										className="min-w-0 max-w-[50%] truncate text-sm text-gray-200"
-										title={`${jkContext.channelName} (${jkContext.jkId})`}
+										title={channelLabel(jkContext)}
 									>
-										{jkContext.channelName} ({jkContext.jkId})
+										{channelLabel(jkContext)}
 										{jkContext.sources.length > 1
 											? ` +${jkContext.sources.length - 1}`
 											: ""}
@@ -945,9 +927,9 @@ export default function PanelPage({
 														: `src${sourceOrdinal + 1}`}
 												</span>
 											)}
-											{commentOrigin === "miyou" && (
+											{commentOrigin !== "niconico" && (
 												<span className="shrink-0 rounded-full bg-violet-500/15 px-1.5 py-0.5 text-[9px] text-violet-200">
-													miyou
+													{COMMENT_SOURCE_ORIGIN_LABELS[commentOrigin]}
 												</span>
 											)}
 										</div>
@@ -1079,6 +1061,16 @@ export default function PanelPage({
 										種別:{" "}
 										{SOURCE_KIND_LABELS[renderedTooltip.commentSource.kind]}
 									</span>
+								)}
+								{renderedTooltip.comment.source && (
+									<a
+										href={renderedTooltip.comment.source.url}
+										target="_blank"
+										rel="noopener noreferrer"
+										className="min-w-0 basis-full wrap-break-word text-blue-300 underline decoration-blue-400/50 underline-offset-2 hover:text-blue-200"
+									>
+										{renderedTooltip.comment.source.title}
+									</a>
 								)}
 							</div>
 							{renderedTooltip.mailCommands.length > 0 && (
@@ -1419,18 +1411,9 @@ export default function PanelPage({
 									</div>
 									<div className="space-y-2 text-xs">
 										{jkContext.sources.map((source, index) => {
-											const sourceCounts = sourceCommentCounts.get(index) || {
-												niconico: 0,
-												miyou: 0,
-												total: 0,
-												ngNiconico: 0,
-												ngMiyou: 0,
-												ngTotal: 0,
-											};
-											const sourceOrigins: CommentSourceOrigin[] =
-												!isLive && source.miyouChannel
-													? COMMENT_SOURCE_ORIGINS
-													: ["niconico"];
+											const sourceCounts =
+												sourceCommentCounts.get(index) ?? createSourceCounts();
+											const sourceOrigins = getSourceOrigins(source);
 											const sourceFeedKeys = sourceOrigins.map((origin) =>
 												getCommentSourceKey(source.key, origin),
 											);
@@ -1476,15 +1459,15 @@ export default function PanelPage({
 																	{SOURCE_KIND_LABELS[source.kind]}
 																</span>
 																<span className="min-w-0 wrap-break-word text-sm font-medium">
-																	{source.channelName} ({source.jkId})
+																	{channelLabel(source)}
 																</span>
 																{!isLive && (
 																	<span
 																		className="min-w-0 max-w-[55%] truncate text-sm tabular-nums text-gray-400"
-																		title={`${sourceCounts.total}件 (NG ${sourceCounts.ngTotal}件)`}
+																		title={`${sourceCounts.total.count}件 (NG ${sourceCounts.total.ng}件)`}
 																	>
-																		{sourceCounts.total}件 (NG{" "}
-																		{sourceCounts.ngTotal}件)
+																		{sourceCounts.total.count}件 (NG{" "}
+																		{sourceCounts.total.ng}件)
 																	</span>
 																)}
 															</div>
@@ -1664,7 +1647,7 @@ export default function PanelPage({
 																		<div className="flex min-w-0 items-center gap-2">
 																			<span
 																				className={`shrink-0 text-sm font-medium ${
-																					origin === "miyou"
+																					origin !== "niconico"
 																						? "text-violet-200"
 																						: "text-cyan-200"
 																				}`}
@@ -1673,15 +1656,28 @@ export default function PanelPage({
 																			</span>
 																			<span
 																				className="min-w-0 truncate text-sm tabular-nums text-gray-400"
-																				title={`${sourceCounts[origin]}件 (NG ${origin === "miyou" ? sourceCounts.ngMiyou : sourceCounts.ngNiconico}件)`}
+																				title={`${sourceCounts[origin].count}件 (NG ${sourceCounts[origin].ng}件)`}
 																			>
-																				{sourceCounts[origin]}件 (NG{" "}
-																				{origin === "miyou"
-																					? sourceCounts.ngMiyou
-																					: sourceCounts.ngNiconico}
+																				{sourceCounts[origin].count}件 (NG{" "}
+																				{sourceCounts[origin].ng}
 																				件)
 																			</span>
 																		</div>
+																		{isLive &&
+																			origin !== "miyou" &&
+																			liveSourceTitles[sourceKey]?.map(
+																				({ title, url }) => (
+																					<a
+																						key={url}
+																						href={url}
+																						target="_blank"
+																						rel="noopener noreferrer"
+																						className="mt-1 block wrap-break-word text-xs leading-relaxed text-gray-300 underline decoration-gray-500 underline-offset-2 hover:text-blue-300"
+																					>
+																						{title}
+																					</a>
+																				),
+																			)}
 																	</div>
 																	<div className="flex shrink-0 items-center gap-1">
 																		{canShowOnlySource && (
@@ -1789,19 +1785,6 @@ function formatCorrectionSeconds(value: number): string {
 
 function clamp(value: number, min: number, max: number): number {
 	return Math.min(max, Math.max(min, value));
-}
-
-function isCommentVisibleForSource(
-	comment: NiconicoComment,
-	jkContext: NicoJKContext | null,
-	visibleSourceKeys: string[] | null,
-) {
-	if (visibleSourceKeys == null) {
-		return true;
-	}
-
-	const sourceKey = getCommentSourceKeyForComment(comment, jkContext);
-	return sourceKey != null && visibleSourceKeys.includes(sourceKey);
 }
 
 function isSourceKeyVisible(

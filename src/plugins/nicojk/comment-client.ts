@@ -2,6 +2,7 @@ import ReconnectingWebSocket from "reconnecting-websocket";
 import type {
 	ConnectionStatus,
 	LiveCommentClient,
+	LiveSourceTitle,
 } from "./live-comment-client";
 import type { ResolvedCommentSource } from "./source-resolver";
 
@@ -18,8 +19,10 @@ export interface NiconicoComment {
 	user_id: string;
 	premium: number;
 	anonymity: number;
-	origin?: "ws" | "broadcast" | "miyou";
+	origin?: "ws" | "broadcast" | "miyou" | "5ch";
 	sourceOrdinal?: number;
+	sourceOrdinals?: readonly number[];
+	source?: LiveSourceTitle;
 	isDuplicate?: boolean;
 }
 
@@ -107,6 +110,7 @@ export class CommentClient implements LiveCommentClient {
 			typeof sourceOrJkId === "string" ? sourceOrJkId : sourceOrJkId.key;
 		if (this.sourceKey === sourceKey) return;
 		this.disconnect();
+		if (!jkId) return;
 		this.jkId = jkId;
 		this.sourceKey = sourceKey;
 		this.vposClock = new LiveCommentVposClock();
