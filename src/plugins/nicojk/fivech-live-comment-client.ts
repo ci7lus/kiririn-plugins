@@ -6,9 +6,11 @@ import {
 	fiveChRetryDeadline,
 	getFiveChRetryAt,
 } from "./fivech-host-backoff";
-import type {
-	ConnectionStatus,
-	LiveCommentClient,
+import {
+	type ConnectionStatus,
+	type LiveCommentClient,
+	type LiveSourceTitle,
+	LiveSourceTitles,
 } from "./live-comment-client";
 import type { ResolvedCommentSource } from "./source-resolver";
 
@@ -38,7 +40,11 @@ export interface FiveChDatComment {
 	text: string;
 }
 
-type PendingComment = { comment: FiveChDatComment; threadKey: string };
+type PendingComment = {
+	comment: FiveChDatComment;
+	threadKey: string;
+	source: LiveSourceTitle;
+};
 
 interface BoardState {
 	key: string;
@@ -257,7 +263,15 @@ function resetThreadLoader(thread: ThreadState) {
 	thread.responseCount = 0;
 }
 
+function getThreadSource(thread: ThreadState): LiveSourceTitle {
+	return {
+		title: decodeFiveChHtml(thread.item.title),
+		url: `${thread.board.origin}/test/read.cgi/${encodeURIComponent(thread.board.definition.board)}/${encodeURIComponent(thread.item.threadId)}/`,
+	};
+}
+
 export class FiveChLiveCommentClient implements LiveCommentClient {
+	public readonly sourceTitles = new LiveSourceTitles();
 	private readonly fetchImpl: typeof fetch;
 	private readonly now: () => number;
 	private readonly subjectPollIntervalMs: number;
@@ -300,6 +314,7 @@ export class FiveChLiveCommentClient implements LiveCommentClient {
 		this.source = source;
 		this.sourceKey = source.key;
 		this.setupBroadcastChannel(source.key);
+		this.sourceTitles.connect(`nicojk_5ch_titles_${source.key}`);
 		this.boardStates = this.createBoardStates(source.fiveChBoards || []);
 		if (this.boardStates.length === 0) {
 			this.updateStatus("error");
@@ -335,6 +350,7 @@ export class FiveChLiveCommentClient implements LiveCommentClient {
 		this.sourceKey = null;
 		this.boardStates = [];
 		this.threadStates.clear();
+		this.sourceTitles.disconnect();
 		this.seenCommentKeys.clear();
 		this.seenCommentQueue = [];
 		this.updateStatus("disconnected");
@@ -427,19 +443,23 @@ export class FiveChLiveCommentClient implements LiveCommentClient {
 			if (signal.aborted || !source) return;
 			const start = performance.now();
 			const deliveryStart = this.now();
-			for (const [index, { comment, threadKey }] of batch.entries()) {
+			for (const [
+				index,
+				{ comment, threadKey, source: commentSource },
+			] of batch.entries()) {
 				const offset = (this.datPollIntervalMs * index) / batch.length;
 				const remaining = start + offset - performance.now();
 				if (remaining > 0 && !(await waitForDelay(remaining, signal))) return;
 				if (signal.aborted) return;
-				this.notifyListeners(
-					convertFiveChComment(
+				this.notifyListeners({
+					...convertFiveChComment(
 						comment,
 						source,
 						threadKey,
 						Math.max(deliveryStart + offset, this.now()),
 					),
-				);
+					source: commentSource,
+				});
 			}
 			if (
 				!(await waitForDelay(
@@ -555,10 +575,12 @@ export class FiveChLiveCommentClient implements LiveCommentClient {
 	}
 
 	private async pollActiveThreads(signal: AbortSignal) {
+		if (signal.aborted) return [];
 		const now = this.now();
 		const activeThreads = [...this.threadStates.values()].filter(
 			(thread) => thread.activeUntil >= now,
 		);
+		this.sourceTitles.update(activeThreads.map(getThreadSource));
 		const batch: PendingComment[] = [];
 		const pending = activeThreads;
 		const workers = Array.from(
@@ -666,6 +688,7 @@ export class FiveChLiveCommentClient implements LiveCommentClient {
 			thread.responseCount >= thread.item.resCount
 		)
 			thread.activeUntil = 0;
+		const source = getThreadSource(thread);
 		for (const comment of parsed.comments) {
 			if (
 				comment.no <= previousCount ||
@@ -678,7 +701,7 @@ export class FiveChLiveCommentClient implements LiveCommentClient {
 			const seenKey = `${thread.key}:${comment.no}:${comment.postedAtMs}`;
 			if (this.seenCommentKeys.has(seenKey)) continue;
 			this.rememberCommentKey(seenKey);
-			batch.push({ comment, threadKey: thread.key });
+			batch.push({ comment, threadKey: thread.key, source });
 		}
 	}
 

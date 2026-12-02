@@ -2,6 +2,7 @@ import ReconnectingWebSocket from "reconnecting-websocket";
 import type {
 	ConnectionStatus,
 	LiveCommentClient,
+	LiveSourceTitle,
 } from "./live-comment-client";
 import type { ResolvedCommentSource } from "./source-resolver";
 
@@ -20,6 +21,7 @@ export interface NiconicoComment {
 	anonymity: number;
 	origin?: "ws" | "broadcast" | "miyou" | "5ch";
 	sourceOrdinal?: number;
+	source?: LiveSourceTitle;
 	isDuplicate?: boolean;
 }
 

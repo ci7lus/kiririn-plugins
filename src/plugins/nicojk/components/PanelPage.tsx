@@ -36,6 +36,7 @@ import {
 } from "../comment-source";
 import type { NicoJKContext } from "../context";
 import type { InterruptedSourceInfo } from "../kakolog-manager";
+import type { LiveSourceTitleMap } from "../live-comment-client";
 import {
 	addNGCommand,
 	addNGId,
@@ -62,6 +63,7 @@ interface Props {
 	duration: number;
 	playbackState: PlayerPlaybackState | null;
 	wsStatus?: ConnectionStatus;
+	liveSourceTitles: LiveSourceTitleMap;
 	jkContext: NicoJKContext | null;
 	channelDisplayState: {
 		message: string | null;
@@ -124,6 +126,7 @@ export default function PanelPage({
 	duration,
 	playbackState,
 	wsStatus,
+	liveSourceTitles,
 	jkContext,
 	channelDisplayState,
 	interruptedSources,
@@ -1057,6 +1060,16 @@ export default function PanelPage({
 										{SOURCE_KIND_LABELS[renderedTooltip.commentSource.kind]}
 									</span>
 								)}
+								{renderedTooltip.comment.source && (
+									<a
+										href={renderedTooltip.comment.source.url}
+										target="_blank"
+										rel="noopener noreferrer"
+										className="min-w-0 basis-full wrap-break-word text-blue-300 underline decoration-blue-400/50 underline-offset-2 hover:text-blue-200"
+									>
+										{renderedTooltip.comment.source.title}
+									</a>
+								)}
 							</div>
 							{renderedTooltip.mailCommands.length > 0 && (
 								<div>
@@ -1648,6 +1661,21 @@ export default function PanelPage({
 																				件)
 																			</span>
 																		</div>
+																		{isLive &&
+																			origin !== "miyou" &&
+																			liveSourceTitles[sourceKey]?.map(
+																				({ title, url }) => (
+																					<a
+																						key={url}
+																						href={url}
+																						target="_blank"
+																						rel="noopener noreferrer"
+																						className="mt-1 block wrap-break-word text-xs leading-relaxed text-gray-300 underline decoration-gray-500 underline-offset-2 hover:text-blue-300"
+																					>
+																						{title}
+																					</a>
+																				),
+																			)}
 																	</div>
 																	<div className="flex shrink-0 items-center gap-1">
 																		{canShowOnlySource && (

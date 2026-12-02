@@ -14,7 +14,7 @@ import {
 } from "./comment-client";
 import { markLiveDuplicateComments } from "./comment-dedupe";
 import { buildStableCommentId } from "./comment-id";
-import { getCommentSourceKeys } from "./comment-source";
+import { getCommentSourceKey, getCommentSourceKeys } from "./comment-source";
 import OptionsPage from "./components/OptionsPage";
 import OverlayPage from "./components/OverlayPage";
 import PanelPage from "./components/PanelPage";
@@ -29,7 +29,10 @@ import {
 	type KakologFetchProgress,
 	KakologManager,
 } from "./kakolog-manager";
-import type { LiveCommentClient } from "./live-comment-client";
+import type {
+	LiveCommentClient,
+	LiveSourceTitleMap,
+} from "./live-comment-client";
 import {
 	clearMiyouAuth,
 	getMiyouSettingsSignature,
@@ -717,6 +720,7 @@ interface OverlaySnapshot {
 	jkContext: NicoJKContext | null;
 	channelDisplayState: ChannelDisplayState;
 	wsStatus: ConnectionStatus;
+	liveSourceTitles: LiveSourceTitleMap;
 	isLive: boolean;
 	interruptedSources: InterruptedSourceInfo[];
 }
@@ -825,6 +829,9 @@ export default function App() {
 	const [playbackState, setPlaybackState] =
 		useState<PlayerPlaybackState | null>(null);
 	const [wsStatus, setWsStatus] = useState<ConnectionStatus>("disconnected");
+	const [liveSourceTitles, setLiveSourceTitles] = useState<LiveSourceTitleMap>(
+		{},
+	);
 	const [panelIsLive, setPanelIsLive] = useState(false);
 	const [interruptedSources, setInterruptedSources] = useState<
 		InterruptedSourceInfo[]
@@ -860,6 +867,7 @@ export default function App() {
 		EMPTY_CHANNEL_DISPLAY_STATE,
 	);
 	const wsStatusRef = useRef<ConnectionStatus>("disconnected");
+	const liveSourceTitlesRef = useRef<LiveSourceTitleMap>({});
 	const interruptedSourcesRef = useRef<InterruptedSourceInfo[]>([]);
 	const overlayIsLiveRef = useRef(false);
 	const playersDataRef = useRef<Map<string, PlayerData>>(new Map());
@@ -906,6 +914,10 @@ export default function App() {
 	}, [wsStatus]);
 
 	useEffect(() => {
+		liveSourceTitlesRef.current = liveSourceTitles;
+	}, [liveSourceTitles]);
+
+	useEffect(() => {
 		interruptedSourcesRef.current = interruptedSources;
 	}, [interruptedSources]);
 
@@ -920,6 +932,7 @@ export default function App() {
 		setJkContext(snapshot.jkContext);
 		setChannelDisplayState(snapshot.channelDisplayState);
 		setWsStatus(snapshot.wsStatus);
+		setLiveSourceTitles(snapshot.liveSourceTitles || {});
 		setPanelIsLive(snapshot.isLive);
 		setInterruptedSources(snapshot.interruptedSources || []);
 	}, []);
@@ -935,6 +948,7 @@ export default function App() {
 			setJkContext(null);
 			setChannelDisplayState(displayState);
 			setWsStatus("disconnected");
+			setLiveSourceTitles({});
 			setPanelIsLive(isLive);
 			setInterruptedSources([]);
 		},
@@ -1048,6 +1062,7 @@ export default function App() {
 					jkContext: jkContextRef.current,
 					channelDisplayState: channelDisplayStateRef.current,
 					wsStatus: wsStatusRef.current,
+					liveSourceTitles: liveSourceTitlesRef.current,
 					isLive: overlayIsLiveRef.current,
 					interruptedSources: interruptedSourcesRef.current,
 				},
@@ -1174,6 +1189,7 @@ export default function App() {
 				jkContext,
 				channelDisplayState,
 				wsStatus,
+				liveSourceTitles,
 				isLive: getEffectiveIsLiveBySeekable(
 					targetPlayableIsSeekable,
 					targetData,
@@ -1189,6 +1205,7 @@ export default function App() {
 		jkContext,
 		channelDisplayState,
 		wsStatus,
+		liveSourceTitles,
 		interruptedSources,
 		targetPlayableId,
 		targetPlayableIsSeekable,
@@ -1286,6 +1303,22 @@ export default function App() {
 		);
 		const initialArea = syncArea();
 		console.log(`[NicoJK][#${instanceId}] Initial area:`, initialArea);
+
+		const getPlayerSourceTitles = (data?: PlayerData): LiveSourceTitleMap => {
+			const titles: LiveSourceTitleMap = {};
+			for (const source of data?.liveSources || []) {
+				for (const mode of getLiveTransports(source, getSettings())) {
+					if (mode !== "niconico" && mode !== "5ch") continue;
+					const sourceTitles = clientsRef.current
+						.get(getLiveClientKey(mode, source))
+						?.sourceTitles?.get();
+					if (sourceTitles?.length) {
+						titles[getCommentSourceKey(source.key, mode)] = sourceTitles;
+					}
+				}
+			}
+			return titles;
+		};
 
 		const getPlayerWsStatus = (data?: PlayerData): ConnectionStatus => {
 			if (!data || data.liveSources.length === 0) {
@@ -1426,6 +1459,7 @@ export default function App() {
 			setJkContext(data?.jkContext || null);
 			setChannelDisplayState(getChannelDisplayState(currentPlayable, data));
 			setWsStatus(getPlayerWsStatus(data));
+			setLiveSourceTitles(isLive ? getPlayerSourceTitles(data) : {});
 			setHasDisplayCandidates(getHasDisplayCandidates(data, isLive));
 			setRecordedCommentsReady(Boolean(data?.recordedCommentsReady));
 			setIsLoadingRecordedComments(Boolean(data?.isLoadingRecordedComments));
@@ -1725,6 +1759,9 @@ export default function App() {
 				setJkContext(data?.jkContext || null);
 				setChannelDisplayState(getChannelDisplayState(targetP, data));
 				setWsStatus(getPlayerWsStatus(data));
+				setLiveSourceTitles(
+					getEffectiveIsLive(targetP, data) ? getPlayerSourceTitles(data) : {},
+				);
 				setHasDisplayCandidates(
 					getHasDisplayCandidates(data, getEffectiveIsLive(targetP, data)),
 				);
@@ -1902,6 +1939,7 @@ export default function App() {
 						setJkContext(null);
 						setChannelDisplayState(getChannelDisplayState(p, data));
 						setWsStatus("disconnected");
+						setLiveSourceTitles({});
 					}
 				}
 
@@ -2149,6 +2187,16 @@ export default function App() {
 								);
 								if (targetPlayableRef.current?.playerID === area.playerID)
 									scheduleLiveTargetSync(area.playerID);
+							});
+							client.sourceTitles?.subscribe(() => {
+								const target = targetPlayableRef.current;
+								if (target && clientsRef.current.get(key) === client) {
+									setLiveSourceTitles(
+										getPlayerSourceTitles(
+											playersDataRef.current.get(target.playerID),
+										),
+									);
+								}
 							});
 							client.onStatusUpdate(() => {
 								const target = targetPlayableRef.current;
@@ -2434,6 +2482,7 @@ export default function App() {
 					duration={targetPlayable ? getBaseTiming(targetPlayable).duration : 0}
 					playbackState={playbackState}
 					wsStatus={wsStatus}
+					liveSourceTitles={liveSourceTitles}
 					jkContext={jkContext}
 					channelDisplayState={channelDisplayState}
 					interruptedSources={interruptedSources}

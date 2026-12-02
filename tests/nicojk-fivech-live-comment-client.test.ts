@@ -184,6 +184,136 @@ test("delivers new 5ch posts once across partial and full DAT responses", {
 	);
 });
 
+test("各コメントに元スレッドを保持し、別ページにも取得元を共有する", {
+	timeout: 3000,
+}, async (t) => {
+	let subjects = 0;
+	let finish!: () => void;
+	const finished = new Promise<void>((resolve) => {
+		finish = resolve;
+	});
+	const producer = new FiveChLiveCommentClient({
+		now: () => Date.parse("2026-08-31T01:20:31Z"),
+		subjectPollIntervalMs: 0,
+		datPollIntervalMs: 1,
+		fetchImpl: async (url) => {
+			if (String(url).endsWith("subject.txt")) {
+				const count = ++subjects === 1 ? 1 : 2;
+				return new Response(
+					`1788138000.dat<>First &amp; thread (${count})\n1788138001.dat<>Second thread (${count})\n`,
+				);
+			}
+			const text = String(url).endsWith("1788138000.dat")
+				? "thread one"
+				: "thread two";
+			return new Response(
+				`old<><>2026/08/31(Mon) 10:20:00.00<>old<>\nnew<><>2026/08/31(Mon) 10:20:31.00<>${text}<>\n`,
+			);
+		},
+	});
+	const follower = new FiveChLiveCommentClient();
+	t.after(() => {
+		producer.disconnect();
+		follower.disconnect();
+	});
+	const sent: NiconicoComment[] = [];
+	const received: NiconicoComment[] = [];
+	producer.onComment((comment) => sent.push(comment));
+	follower.onComment((comment) => {
+		received.push(comment);
+		if (received.length === 2) finish();
+	});
+	producer.connect(SOURCE);
+	follower.connect(SOURCE, { passive: true });
+	await finished;
+	producer.disconnect();
+	follower.disconnect();
+	for (const comments of [sent, received]) {
+		assert.deepEqual(
+			comments
+				.map(({ content, source }) => ({ content, source }))
+				.sort((left, right) =>
+					(left.content ?? "").localeCompare(right.content ?? ""),
+				),
+			[
+				{
+					content: "thread one",
+					source: {
+						title: "First & thread",
+						url: "https://sora.5ch.io/test/read.cgi/liventv/1788138000/",
+					},
+				},
+				{
+					content: "thread two",
+					source: {
+						title: "Second thread",
+						url: "https://sora.5ch.io/test/read.cgi/liventv/1788138001/",
+					},
+				},
+			],
+		);
+	}
+});
+
+test("取得中のスレタイを複数共有し、削除と取得期間の終了を反映する", {
+	timeout: 3000,
+}, async (t) => {
+	let subjects = 0;
+	let now = 1_788_138_000_000;
+	let finish!: () => void;
+	const finished = new Promise<void>((resolve) => {
+		finish = resolve;
+	});
+	const client = new FiveChLiveCommentClient({
+		now: () => now,
+		subjectPollIntervalMs: 0,
+		datPollIntervalMs: 1,
+		fetchImpl: async (url) => {
+			if (!String(url).endsWith("subject.txt")) return new Response("");
+			subjects++;
+			if (subjects >= 4) now += 21_000;
+			return new Response(
+				[
+					`1788138000.dat<>First &amp; thread (${subjects === 1 ? 1 : 2})`,
+					...(subjects < 3
+						? [`1788138001.dat<>Other thread (${subjects === 1 ? 1 : 2})`]
+						: []),
+				].join("\n"),
+			);
+		},
+	});
+	t.after(() => client.disconnect());
+	const updates: ReturnType<typeof client.sourceTitles.get>[] = [];
+	client.sourceTitles.subscribe((titles) => {
+		updates.push([...titles]);
+		if (subjects >= 4 && titles.length === 0) finish();
+	});
+	client.connect(SOURCE);
+	await finished;
+	assert.deepEqual(updates, [
+		[],
+		[
+			{
+				title: "First & thread",
+				url: "https://sora.5ch.io/test/read.cgi/liventv/1788138000/",
+			},
+			{
+				title: "Other thread",
+				url: "https://sora.5ch.io/test/read.cgi/liventv/1788138001/",
+			},
+		],
+		[
+			{
+				title: "First & thread",
+				url: "https://sora.5ch.io/test/read.cgi/liventv/1788138000/",
+			},
+		],
+		[],
+	]);
+	client.disconnect();
+	assert.deepEqual(client.sourceTitles.get(), []);
+});
+
 test("disconnect aborts the DAT body and drops late replies after switching sources", {
 	timeout: 3000,
 }, async (t) => {
