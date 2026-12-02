@@ -66,7 +66,7 @@ export interface InterruptedChunkState {
 
 export interface InterruptedSourceInfo {
 	sourceKey: string;
-	jkId: string;
+	jkId: string | null;
 	channelName: string;
 	kind: ResolvedSourceKind;
 	commentCount: number;

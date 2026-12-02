@@ -8,11 +8,14 @@ import {
 	getCommentSourceQueryTime,
 	getCommentSourceResolutionKey,
 	getLiveClientKey,
+	getLiveTransports,
 } from "../src/plugins/nicojk/App";
 import { CommentClient } from "../src/plugins/nicojk/comment-client";
+import { getCommentSourceKeys } from "../src/plugins/nicojk/comment-source";
 import type { NicoJKChannelDefinition } from "../src/plugins/nicojk/definitions";
 import { NiconicoCommentClient } from "../src/plugins/nicojk/niconico-comment-client";
 import type { ResolvedCommentSource } from "../src/plugins/nicojk/source-resolver";
+import { resolveCommentSources } from "../src/plugins/nicojk/source-resolver";
 import type { Playable } from "../src/vendor/Plugin";
 
 function source(key: string): ResolvedCommentSource {
@@ -271,6 +274,7 @@ test("live client keys include mode and source key", () => {
 		getLiveClientKey("niconico", resolved),
 		getLiveClientKey("nx-jikkyo", resolved),
 	);
+	assert.equal(getLiveClientKey("5ch", resolved), "5ch:primary:jk1:na:1");
 });
 
 test("live client factory selects the configured transport", () => {
@@ -378,6 +382,14 @@ test("fallback primary source carries NicoNico metadata before resolution", () =
 			serviceIds: [1],
 			networkId: 1,
 			nicoliveCommunityIds: ["co123"],
+			fiveChBoards: [
+				{
+					id: "TEST",
+					name: "Test board",
+					server: "example",
+					board: "live",
+				},
+			],
 		} satisfies NicoJKChannelDefinition,
 		1,
 		1,
@@ -386,6 +398,7 @@ test("fallback primary source carries NicoNico metadata before resolution", () =
 
 	assert.ok(fallback);
 	assert.equal(fallback.nicoliveCommunityId, "co123");
+	assert.equal(fallback.fiveChBoards?.[0]?.board, "live");
 	assert.equal(
 		getLiveClientKey("niconico", fallback),
 		getLiveClientKey("niconico", {
@@ -444,4 +457,54 @@ test("source setting changes preserve live history until sources are resolved", 
 	assert.deepEqual(data.comments, []);
 	assert.deepEqual(data.liveSources, []);
 	assert.equal(data.jkContext, null);
+});
+
+test("board-only channels select the 5ch client and feed only in live mode", async () => {
+	const channel: NicoJKChannelDefinition = {
+		jkId: null,
+		name: "Board only",
+		type: "GR",
+		serviceIds: [123],
+		networkId: 15,
+		fiveChBoards: [
+			{ id: "BOARD", name: "Board", server: "test", board: "live" },
+		],
+	};
+	assert.equal(buildPrimarySource(channel, 1, 1, 10, false), null);
+	const fallback = buildPrimarySource(channel, 1, 1, 10, true);
+	assert.ok(fallback);
+	const resolved = await resolveCommentSources({
+		primaryChannel: channel,
+		baseStartAt: 1,
+		duration: 10,
+		isLive: true,
+		queryTime: 1,
+		syobocalEnabled: false,
+	});
+	assert.equal(resolved.primary.key, fallback.key);
+	assert.deepEqual(
+		getLiveTransports(fallback, {
+			liveCommentSource: "nx-jikkyo",
+			fiveChLiveEnabled: true,
+		}),
+		["5ch"],
+	);
+	assert.deepEqual(
+		getLiveTransports(fallback, {
+			liveCommentSource: "niconico",
+			fiveChLiveEnabled: false,
+		}),
+		[],
+	);
+	const data = createPlayerData("live");
+	applyResolvedSources(data, resolved, false, 1, 10);
+	assert.deepEqual(getCommentSourceKeys(data.jkContext), [
+		`${fallback.key}::5ch`,
+	]);
+	const primary = { ...fallback, jkId: "jk1", miyouChannel: "test" };
+	applyResolvedSources(data, { ...resolved, primary }, true, 1, 10);
+	assert.deepEqual(getCommentSourceKeys(data.jkContext), [
+		`${primary.key}::niconico`,
+		`${primary.key}::miyou`,
+	]);
 });

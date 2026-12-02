@@ -18,7 +18,7 @@ export interface NiconicoComment {
 	user_id: string;
 	premium: number;
 	anonymity: number;
-	origin?: "ws" | "broadcast" | "miyou";
+	origin?: "ws" | "broadcast" | "miyou" | "5ch";
 	sourceOrdinal?: number;
 	isDuplicate?: boolean;
 }
@@ -107,6 +107,7 @@ export class CommentClient implements LiveCommentClient {
 			typeof sourceOrJkId === "string" ? sourceOrJkId : sourceOrJkId.key;
 		if (this.sourceKey === sourceKey) return;
 		this.disconnect();
+		if (!jkId) return;
 		this.jkId = jkId;
 		this.sourceKey = sourceKey;
 		this.vposClock = new LiveCommentVposClock();

@@ -28,6 +28,7 @@ export interface NicoJKSettings {
 	chapterMinimumCount: number;
 	chapterSeekLeadSeconds: number;
 	hideSecondarySourceComments: boolean;
+	fiveChLiveEnabled: boolean;
 	miyouEnabled: boolean;
 	miyouEmail: string;
 	miyouPassword: string;
@@ -53,6 +54,7 @@ const DEFAULT_SETTINGS: NicoJKSettings = {
 	chapterMinimumCount: 3,
 	chapterSeekLeadSeconds: 5,
 	hideSecondarySourceComments: false,
+	fiveChLiveEnabled: true,
 	miyouEnabled: false,
 	miyouEmail: "",
 	miyouPassword: "",
@@ -176,6 +178,10 @@ export function normalizeSettings(value: unknown): NicoJKSettings {
 			typeof stored.hideSecondarySourceComments === "boolean"
 				? stored.hideSecondarySourceComments
 				: DEFAULT_SETTINGS.hideSecondarySourceComments,
+		fiveChLiveEnabled:
+			typeof stored.fiveChLiveEnabled === "boolean"
+				? stored.fiveChLiveEnabled
+				: DEFAULT_SETTINGS.fiveChLiveEnabled,
 		miyouEnabled:
 			typeof stored.miyouEnabled === "boolean"
 				? stored.miyouEnabled

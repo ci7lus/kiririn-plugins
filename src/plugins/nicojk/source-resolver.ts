@@ -1,4 +1,7 @@
-import type { NicoJKChannelDefinition } from "./definitions";
+import type {
+	FiveChBoardDefinition,
+	NicoJKChannelDefinition,
+} from "./definitions";
 import { getAllChannelDefinitions } from "./definitions";
 import { getSettings } from "./ng-settings";
 import {
@@ -22,10 +25,11 @@ export type ResolvedSourceKind = "primary" | "simulcast" | "replay";
 export interface ResolvedCommentSource {
 	key: string;
 	kind: ResolvedSourceKind;
-	jkId: string;
+	jkId: string | null;
 	channelName: string;
 	nicoliveCommunityId?: string;
 	miyouChannel?: string;
+	fiveChBoards?: FiveChBoardDefinition[];
 	syobocalId?: number;
 	startAt: number;
 	endAt: number;
@@ -39,32 +43,34 @@ export interface ResolvedCommentSources {
 	replaySources: ResolvedCommentSource[];
 }
 
-function makeSourceKey(
-	kind: ResolvedSourceKind,
-	jkId: string,
-	startAt: number,
-	syobocalId?: number,
+export function getChannelSourceId(
+	channel: NicoJKChannelDefinition,
+	isLive: boolean,
 ) {
-	return [kind, jkId, syobocalId || "na", startAt].join(":");
+	if (channel.jkId) return channel.jkId;
+	return isLive && channel.fiveChBoards?.length
+		? `service-${channel.networkId}-${channel.serviceIds[0]}`
+		: null;
 }
 
-function buildSource(
+export function buildSource(
 	channel: NicoJKChannelDefinition,
 	kind: ResolvedSourceKind,
 	startAt: number,
 	endAt: number,
+	isLive = false,
 ): ResolvedCommentSource | null {
-	if (!channel.jkId) {
-		return null;
-	}
+	const id = getChannelSourceId(channel, isLive);
+	if (!id) return null;
 
 	return {
-		key: makeSourceKey(kind, channel.jkId, startAt, channel.syobocalId),
+		key: [kind, id, channel.syobocalId || "na", startAt].join(":"),
 		kind,
 		jkId: channel.jkId,
 		channelName: channel.name,
 		nicoliveCommunityId: channel.nicoliveCommunityIds?.[0],
 		miyouChannel: channel.miyoutvId,
+		fiveChBoards: channel.fiveChBoards,
 		syobocalId: channel.syobocalId,
 		startAt,
 		endAt,
@@ -72,12 +78,15 @@ function buildSource(
 	};
 }
 
-function createChannelIndex(channels: NicoJKChannelDefinition[]) {
+function createChannelIndex(
+	channels: NicoJKChannelDefinition[],
+	isLive: boolean,
+) {
 	const bySyobocalId = new Map<number, NicoJKChannelDefinition>();
 	for (const channel of channels) {
 		if (
 			!channel.syobocalId ||
-			!channel.jkId ||
+			!getChannelSourceId(channel, isLive) ||
 			bySyobocalId.has(channel.syobocalId)
 		) {
 			continue;
@@ -135,11 +144,17 @@ async function resolveLiveSources(
 		.map((candidate) => {
 			const channel = channelIndex.get(candidate.chId);
 			return channel
-				? buildSource(channel, "simulcast", candidate.startAt, candidate.endAt)
+				? buildSource(
+						channel,
+						"simulcast",
+						candidate.startAt,
+						candidate.endAt,
+						true,
+					)
 				: null;
 		})
 		.filter((source): source is ResolvedCommentSource => !!source)
-		.filter((source) => source.jkId !== primaryChannel.jkId);
+		.filter((source) => !source.jkId || source.jkId !== primaryChannel.jkId);
 
 	return dedupeSources(sources);
 }
@@ -215,15 +230,13 @@ export async function resolveCommentSources(params: {
 	signal?: AbortSignal;
 }): Promise<ResolvedCommentSources> {
 	const { primaryChannel, baseStartAt, duration, isLive, queryTime } = params;
-	if (!primaryChannel.jkId) {
-		throw new Error("Primary channel does not have a NicoJK id");
-	}
 
 	const primary = buildSource(
 		primaryChannel,
 		"primary",
 		baseStartAt,
 		baseStartAt + duration,
+		isLive,
 	);
 	if (!primary) {
 		throw new Error("Failed to build primary comment source");
@@ -241,7 +254,10 @@ export async function resolveCommentSources(params: {
 		};
 	}
 
-	const channelIndex = createChannelIndex(await getAllChannelDefinitions());
+	const channelIndex = createChannelIndex(
+		await getAllChannelDefinitions(),
+		isLive,
+	);
 	params.signal?.throwIfAborted();
 	const baseProgram = await lookupChannelProgramAt(
 		primaryChannel.syobocalId,

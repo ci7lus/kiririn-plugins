@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+	getChannelDefinition,
 	loadDefinitions,
 	type NicoJKChannelDefinition,
 } from "../src/plugins/nicojk/definitions";
@@ -15,6 +16,22 @@ test("uses the bundled saya definitions", async () => {
 
 	assert.equal(nhk?.networkId, 15);
 	assert.equal(nhk?.nicoliveCommunityIds?.[0], "ch2646436");
+});
+
+test("resolves bundled 5ch boards for a channel", async () => {
+	const definition = await getChannelDefinition(1024, 15);
+
+	assert.ok(definition?.fiveChBoards?.length);
+	assert.deepEqual(
+		definition?.fiveChBoards?.find((board) => board.id === "NHK"),
+		{
+			id: "NHK",
+			name: "番組ch(NHK)",
+			server: "nhk2",
+			board: "livenhk",
+			keywords: undefined,
+		},
+	);
 });
 
 test("propagates the first nicolive community id", async () => {
