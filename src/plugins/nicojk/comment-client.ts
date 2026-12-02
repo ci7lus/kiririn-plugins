@@ -21,6 +21,7 @@ export interface NiconicoComment {
 	anonymity: number;
 	origin?: "ws" | "broadcast" | "miyou" | "5ch";
 	sourceOrdinal?: number;
+	sourceOrdinals?: readonly number[];
 	source?: LiveSourceTitle;
 	isDuplicate?: boolean;
 }

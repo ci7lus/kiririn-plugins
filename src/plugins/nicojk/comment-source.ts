@@ -45,6 +45,31 @@ export function getCommentSourceKeyForComment(
 		: null;
 }
 
+export function getCommentSourceOrdinals(
+	comment: NiconicoComment,
+): readonly number[] {
+	return comment.origin === "5ch" && comment.sourceOrdinals?.length
+		? comment.sourceOrdinals
+		: [Math.max(comment.sourceOrdinal || 0, 0)];
+}
+
+export function isCommentVisibleForSource(
+	comment: NiconicoComment,
+	jkContext: NicoJKContext | null,
+	visibleSourceKeys: string[] | null,
+) {
+	if (visibleSourceKeys == null) return true;
+	return getCommentSourceOrdinals(comment).some((ordinal) => {
+		const source = jkContext?.sources[ordinal];
+		return (
+			source != null &&
+			visibleSourceKeys.includes(
+				getCommentSourceKey(source.key, getCommentSourceOrigin(comment)),
+			)
+		);
+	});
+}
+
 export function getCommentSourceKeysForSource(source: NicoJKSourceContext) {
 	return getSourceOrigins(source).map((origin) =>
 		getCommentSourceKey(source.key, origin),

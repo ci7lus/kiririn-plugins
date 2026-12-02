@@ -14,7 +14,11 @@ import {
 } from "./comment-client";
 import { markLiveDuplicateComments } from "./comment-dedupe";
 import { buildStableCommentId } from "./comment-id";
-import { getCommentSourceKey, getCommentSourceKeys } from "./comment-source";
+import {
+	getCommentSourceKey,
+	getCommentSourceKeys,
+	getCommentSourceOrdinals,
+} from "./comment-source";
 import OptionsPage from "./components/OptionsPage";
 import OverlayPage from "./components/OverlayPage";
 import PanelPage from "./components/PanelPage";
@@ -187,7 +191,8 @@ function toContextSource(
 		channelName: source.channelName,
 		kind: source.kind,
 		miyouChannel: isLive ? undefined : source.miyouChannel,
-		hasFiveChLive: isLive && Boolean(source.fiveChBoards?.length),
+		hasFiveChLive:
+			isLive && getLiveTransports(source, getSettings()).includes("5ch"),
 		startAt: source.startAt,
 		endAt: source.endAt,
 		interrupted: false,
@@ -311,11 +316,25 @@ export function applyResolvedSources(
 	const nextLiveSources = [resolved.primary, ...resolved.liveSources];
 	if (!isSeekable) {
 		data.comments = data.comments.flatMap((comment) => {
-			const previousSource = data.liveSources[comment.sourceOrdinal || 0];
-			const nextOrdinal = nextLiveSources.findIndex(
-				(source) => source.key === previousSource?.key,
-			);
-			return nextOrdinal < 0 ? [] : [scopeLiveComment(comment, nextOrdinal)];
+			const nextOrdinals = getCommentSourceOrdinals(comment)
+				.flatMap((ordinal) => {
+					const previousSource = data.liveSources[ordinal];
+					const nextOrdinal = nextLiveSources.findIndex(
+						(source) => source.key === previousSource?.key,
+					);
+					return nextOrdinal < 0 ? [] : [nextOrdinal];
+				})
+				.sort((left, right) => left - right);
+			const nextOrdinal = nextOrdinals[0];
+			if (nextOrdinal == null) return [];
+			return [
+				scopeLiveComment(
+					comment.origin === "5ch"
+						? { ...comment, sourceOrdinals: nextOrdinals }
+						: comment,
+					nextOrdinal,
+				),
+			];
 		});
 	}
 	data.liveSources = nextLiveSources;
@@ -331,6 +350,30 @@ export function applyResolvedSources(
 		duration,
 		!isSeekable,
 	);
+	data.visibleSourceKeys = normalizeVisibleSourceKeys(
+		data.visibleSourceKeys,
+		data.jkContext,
+	);
+}
+
+export function refreshLiveSourceAvailability(data: PlayerData) {
+	if (!data.jkContext) return;
+	const settings = getSettings();
+	const sourcesByKey = new Map(
+		data.liveSources.map((source) => [source.key, source]),
+	);
+	data.jkContext = {
+		...data.jkContext,
+		sources: data.jkContext.sources.map((source) => {
+			const resolved = sourcesByKey.get(source.key);
+			return {
+				...source,
+				hasFiveChLive: Boolean(
+					resolved && getLiveTransports(resolved, settings).includes("5ch"),
+				),
+			};
+		}),
+	};
 	data.visibleSourceKeys = normalizeVisibleSourceKeys(
 		data.visibleSourceKeys,
 		data.jkContext,
@@ -654,7 +697,23 @@ function compareComments(left: NiconicoComment, right: NiconicoComment) {
 	);
 }
 
-function mergeComments(
+function mergeLiveSourceMembership(
+	existing: NiconicoComment,
+	incoming: NiconicoComment,
+) {
+	if (existing.origin !== "5ch" || incoming.origin !== "5ch") return existing;
+	const sourceOrdinals = [
+		...new Set([
+			...getCommentSourceOrdinals(existing),
+			...getCommentSourceOrdinals(incoming),
+		]),
+	].sort((left, right) => left - right);
+	if (sourceOrdinals.length === getCommentSourceOrdinals(existing).length)
+		return existing;
+	return { ...existing, sourceOrdinal: sourceOrdinals[0], sourceOrdinals };
+}
+
+export function mergeComments(
 	existing: NiconicoComment[],
 	incoming: NiconicoComment[],
 	maxCount?: number,
@@ -668,8 +727,15 @@ function mergeComments(
 	// for every incoming message.
 	if (incoming.length === 1) {
 		const comment = incoming[0];
-		if (!comment || existing.some((item) => item.id === comment.id)) {
-			return existing;
+		if (!comment) return existing;
+		const existingIndex = existing.findIndex((item) => item.id === comment.id);
+		const previous = existing[existingIndex];
+		if (previous) {
+			const combined = mergeLiveSourceMembership(previous, comment);
+			if (combined === previous) return existing;
+			const merged = existing.slice();
+			merged[existingIndex] = combined;
+			return merged;
 		}
 
 		let insertAt = existing.length;
@@ -698,12 +764,15 @@ function mergeComments(
 
 	const merged = [...existing, ...incoming].sort(compareComments);
 	const deduped: NiconicoComment[] = [];
-	const seen = new Set<number>();
+	const seen = new Map<number, number>();
 	for (const comment of merged) {
-		if (seen.has(comment.id)) {
+		const previousIndex = seen.get(comment.id);
+		const previous = previousIndex == null ? undefined : deduped[previousIndex];
+		if (previous && previousIndex != null) {
+			deduped[previousIndex] = mergeLiveSourceMembership(previous, comment);
 			continue;
 		}
-		seen.add(comment.id);
+		seen.set(comment.id, deduped.length);
 		deduped.push(comment);
 	}
 
@@ -1396,6 +1465,12 @@ export default function App() {
 					data.comments = data.comments.filter(
 						(comment) => comment.origin !== "5ch",
 					);
+				}
+			}
+			if (fiveChLiveEnabledRef.current !== settings.fiveChLiveEnabled) {
+				for (const [playerID, data] of playersDataRef.current) {
+					if (!getEffectiveIsLive(bridge.getPlayable(playerID), data)) continue;
+					refreshLiveSourceAvailability(data);
 					if (targetPlayableRef.current?.playerID === playerID)
 						syncTargetState(playerID);
 				}

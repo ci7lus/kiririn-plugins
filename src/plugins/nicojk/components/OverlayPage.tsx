@@ -5,7 +5,7 @@ import { getPendingLiveComments } from "../comment-buffer";
 import type { NiconicoComment } from "../comment-client";
 import { isCommentNGBySettings } from "../comment-dedupe";
 import { CommentRenderer } from "../comment-renderer";
-import { getCommentSourceKeyForComment } from "../comment-source";
+import { isCommentVisibleForSource } from "../comment-source";
 import type { NicoJKContext } from "../context";
 import {
 	getSettings,
@@ -87,19 +87,6 @@ export function getLiveRendererSeedComments(
 				LIVE_COMMENT_DRAW_LEAD_VPOS >=
 			nowVpos,
 	);
-}
-
-function isCommentVisibleForSource(
-	comment: NiconicoComment,
-	jkContext: NicoJKContext | null,
-	visibleSourceKeys: string[] | null,
-) {
-	if (visibleSourceKeys == null) {
-		return true;
-	}
-
-	const sourceKey = getCommentSourceKeyForComment(comment, jkContext);
-	return sourceKey != null && visibleSourceKeys.includes(sourceKey);
 }
 
 function getFilterSignature(
@@ -440,7 +427,11 @@ export default function OverlayPage({
 		};
 		if (isLive) {
 			renderedLiveCommentIdsRef.current = new Set(
-				segmentComments.map((comment) => comment.id),
+				segmentComments
+					.filter((comment) =>
+						isCommentVisibleForSource(comment, jkContext, visibleSourceKeys),
+					)
+					.map((comment) => comment.id),
 			);
 			liveRendererCommentCountRef.current = liveComments.length;
 		} else {
@@ -516,6 +507,8 @@ export default function OverlayPage({
 		const pendingComments = getPendingLiveComments(
 			comments,
 			renderedLiveCommentIdsRef.current,
+		).filter((comment) =>
+			isCommentVisibleForSource(comment, jkContext, visibleSourceKeys),
 		);
 		if (pendingComments.length === 0) {
 			return;

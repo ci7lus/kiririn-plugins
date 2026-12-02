@@ -6,6 +6,12 @@ import {
 
 const DEFAULT_BACKOFF_MS = 60_000;
 
+function mergeDeadline(current: number, value: unknown) {
+	return typeof value === "number" && Number.isFinite(value)
+		? Math.max(current, value)
+		: current;
+}
+
 // 同じホストを使う別の板・プレイヤーや、待機中に開いたオーバーレイにも期限を共有する。
 const hostStates = new Map<string, { until: number; ready: Promise<void> }>();
 
@@ -15,8 +21,7 @@ function getHostState(origin: string) {
 	const key = `nicojk_5ch_retry_after:${origin}`;
 	const state = { until: 0, ready: Promise.resolve() };
 	const merge = (value: unknown) => {
-		if (typeof value === "number" && Number.isFinite(value))
-			state.until = Math.max(state.until, value);
+		state.until = mergeDeadline(state.until, value);
 	};
 	subscribeStoredJsonChanges(key, merge);
 	state.ready = readStoredJsonWithFallback<number>(key).then(({ value }) =>
@@ -48,7 +53,20 @@ export function fiveChRetryDeadline(value: string | null, now: number) {
 
 export async function deferFiveChHost(origin: string, until: number) {
 	const state = getHostState(origin);
+	await state.ready;
 	if (until <= state.until) return;
 	state.until = until;
-	await writeStoredJsonWithFallback(`nicojk_5ch_retry_after:${origin}`, until);
+	const key = `nicojk_5ch_retry_after:${origin}`;
+	const persistMaximum = async () => {
+		const { value } = await readStoredJsonWithFallback<unknown>(key);
+		state.until = mergeDeadline(state.until, value);
+		await writeStoredJsonWithFallback(key, state.until);
+	};
+	const locks = globalThis.navigator?.locks;
+	if (locks) {
+		await locks.request(key, persistMaximum);
+	} else {
+		// Web Locks がない環境ではページ間の read-modify-write は排他できない。
+		await persistMaximum();
+	}
 }

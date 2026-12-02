@@ -9,10 +9,16 @@ import {
 	getCommentSourceResolutionKey,
 	getLiveClientKey,
 	getLiveTransports,
+	mergeComments,
 } from "../src/plugins/nicojk/App";
+import { getPendingLiveComments } from "../src/plugins/nicojk/comment-buffer";
 import { CommentClient } from "../src/plugins/nicojk/comment-client";
-import { getCommentSourceKeys } from "../src/plugins/nicojk/comment-source";
+import {
+	getCommentSourceKeys,
+	isCommentVisibleForSource,
+} from "../src/plugins/nicojk/comment-source";
 import type { NicoJKChannelDefinition } from "../src/plugins/nicojk/definitions";
+import { convertFiveChComment } from "../src/plugins/nicojk/fivech-live-comment-client";
 import { NiconicoCommentClient } from "../src/plugins/nicojk/niconico-comment-client";
 import type { ResolvedCommentSource } from "../src/plugins/nicojk/source-resolver";
 import { resolveCommentSources } from "../src/plugins/nicojk/source-resolver";
@@ -28,6 +34,187 @@ function source(key: string): ResolvedCommentSource {
 		endAt: 2,
 	};
 }
+
+test("shared 5ch comments retain observed source membership after their first source ends", () => {
+	const data = createPlayerData("live");
+	const primary = source("primary");
+	const simulcast = { ...source("simulcast"), kind: "simulcast" as const };
+	applyResolvedSources(
+		data,
+		{ primary, liveSources: [simulcast], replaySources: [] },
+		false,
+		1,
+		1,
+	);
+	const comment = convertFiveChComment(
+		{ no: 2, name: "", mail: "", userId: "", postedAtMs: 1000, text: "shared" },
+		"https://sora.5ch.io/test/read.cgi/liventv/1/",
+	);
+	data.comments = mergeComments([], [{ ...comment, sourceOrdinal: 1 }]);
+	const processed = new Set<number>();
+	const visiblePending = () =>
+		getPendingLiveComments(data.comments, processed).filter((item) =>
+			isCommentVisibleForSource(item, data.jkContext, ["primary::5ch"]),
+		);
+	assert.deepEqual(visiblePending(), []);
+	data.comments = mergeComments(data.comments, [
+		{ ...comment, sourceOrdinal: 0 },
+	]);
+	assert.equal(visiblePending().length, 1);
+	assert.equal(data.comments.length, 1);
+	assert.deepEqual(data.comments[0]?.sourceOrdinals, [0, 1]);
+	assert.equal(data.comments[0]?.sourceOrdinal, 0);
+	const shared = data.comments[0];
+	assert.ok(shared);
+	assert.equal(
+		isCommentVisibleForSource(shared, data.jkContext, ["primary::5ch"]),
+		true,
+	);
+	assert.equal(
+		isCommentVisibleForSource(shared, data.jkContext, ["simulcast::5ch"]),
+		true,
+	);
+	assert.equal(
+		isCommentVisibleForSource(shared, data.jkContext, ["primary::niconico"]),
+		false,
+	);
+	assert.equal(isCommentVisibleForSource(shared, data.jkContext, []), false);
+	assert.equal(isCommentVisibleForSource(shared, data.jkContext, null), true);
+	const batch = mergeComments(
+		[],
+		[
+			{ ...comment, sourceOrdinal: 1 },
+			{ ...comment, sourceOrdinal: 0 },
+		],
+	);
+	assert.equal(batch.length, 1);
+	assert.deepEqual(batch[0]?.sourceOrdinals, [0, 1]);
+	applyResolvedSources(
+		data,
+		{ primary, liveSources: [], replaySources: [] },
+		false,
+		1,
+		1,
+	);
+	assert.equal(data.comments.length, 1);
+	assert.deepEqual(data.comments[0]?.sourceOrdinals, [0]);
+	assert.equal(data.comments[0]?.sourceOrdinal, 0);
+	const retained = data.comments[0];
+	assert.ok(retained);
+	assert.equal(
+		isCommentVisibleForSource(retained, data.jkContext, ["primary::5ch"]),
+		true,
+	);
+	applyResolvedSources(
+		data,
+		{ primary: source("new"), liveSources: [], replaySources: [] },
+		false,
+		1,
+		1,
+	);
+	assert.equal(data.comments.length, 0);
+});
+
+test("shared 5ch memberships remap when source order changes", () => {
+	const data = createPlayerData("live");
+	const primary = source("primary");
+	const secondary = { ...source("secondary"), kind: "simulcast" as const };
+	applyResolvedSources(
+		data,
+		{ primary, liveSources: [secondary], replaySources: [] },
+		false,
+		1,
+		1,
+	);
+	const comment = convertFiveChComment(
+		{ no: 2, name: "", mail: "", userId: "", postedAtMs: 1000, text: "shared" },
+		"https://sora.5ch.io/test/read.cgi/liventv/1/",
+	);
+	data.comments = mergeComments(
+		[],
+		[
+			{ ...comment, sourceOrdinal: 0 },
+			{ ...comment, sourceOrdinal: 1 },
+		],
+	);
+	applyResolvedSources(
+		data,
+		{ primary: source("new"), liveSources: [secondary], replaySources: [] },
+		false,
+		1,
+		1,
+	);
+	assert.equal(data.comments.length, 1);
+	assert.equal(data.comments[0]?.id, comment.id);
+	assert.equal(data.comments[0]?.sourceOrdinal, 1);
+	assert.deepEqual(data.comments[0]?.sourceOrdinals, [1]);
+});
+
+test("a primary-first shared comment becomes drawable when its selected secondary membership arrives", () => {
+	const data = createPlayerData("live");
+	const primary = source("primary");
+	const secondary = { ...source("secondary"), kind: "simulcast" as const };
+	applyResolvedSources(
+		data,
+		{ primary, liveSources: [secondary], replaySources: [] },
+		false,
+		1,
+		1,
+	);
+	const comment = convertFiveChComment(
+		{ no: 2, name: "", mail: "", userId: "", postedAtMs: 1000, text: "shared" },
+		"https://sora.5ch.io/test/read.cgi/liventv/1/",
+	);
+	const processed = new Set<number>();
+	const pending = () =>
+		getPendingLiveComments(data.comments, processed).filter((item) =>
+			isCommentVisibleForSource(item, data.jkContext, ["secondary::5ch"]),
+		);
+	data.comments = mergeComments([], [{ ...comment, sourceOrdinal: 0 }]);
+	assert.deepEqual(pending(), []);
+	data.comments = mergeComments(data.comments, [
+		{ ...comment, sourceOrdinal: 1 },
+	]);
+	assert.equal(data.comments[0]?.sourceOrdinal, 0);
+	assert.equal(pending().length, 1);
+	for (const item of pending()) processed.add(item.id);
+	data.comments = mergeComments(data.comments, [
+		{ ...comment, sourceOrdinal: 1 },
+	]);
+	assert.deepEqual(pending(), []);
+});
+
+test("non-5ch comments keep their original single-source identity", () => {
+	const comment = convertFiveChComment(
+		{ no: 2, name: "", mail: "", userId: "", postedAtMs: 1000, text: "nico" },
+		"https://sora.5ch.io/test/read.cgi/liventv/1/",
+	);
+	const original = { ...comment, origin: "ws" as const, sourceOrdinal: 1 };
+	assert.deepEqual(
+		mergeComments([original], [{ ...original, sourceOrdinal: 0 }]),
+		[original],
+	);
+	const data = createPlayerData("live");
+	const primary = source("primary");
+	const secondary = { ...source("secondary"), kind: "simulcast" as const };
+	applyResolvedSources(
+		data,
+		{ primary, liveSources: [secondary], replaySources: [] },
+		false,
+		1,
+		1,
+	);
+	assert.equal(
+		isCommentVisibleForSource(original, data.jkContext, ["primary::niconico"]),
+		false,
+	);
+	assert.equal(
+		isCommentVisibleForSource(original, data.jkContext, [
+			"secondary::niconico",
+		]),
+		true,
+	);
+});
 
 const PLAYABLE: Playable = {
 	playerID: "player-1",

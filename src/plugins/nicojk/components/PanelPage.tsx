@@ -28,10 +28,11 @@ import { isCommentNGBySettings } from "../comment-dedupe";
 import {
 	COMMENT_SOURCE_ORIGIN_LABELS,
 	getCommentSourceKey,
-	getCommentSourceKeyForComment,
 	getCommentSourceKeys,
+	getCommentSourceOrdinals,
 	getCommentSourceOrigin,
 	getSourceOrigins,
+	isCommentVisibleForSource,
 	toggleCommentSourceGroupVisibility,
 } from "../comment-source";
 import type { NicoJKContext } from "../context";
@@ -245,16 +246,17 @@ export default function PanelPage({
 	const sourceCommentCounts = useMemo(() => {
 		const counts = new Map<number, ReturnType<typeof createSourceCounts>>();
 		for (const comment of comments) {
-			const ordinal = comment.sourceOrdinal ?? 0;
-			const source = counts.get(ordinal) ?? createSourceCounts();
-			const feed = source[getCommentSourceOrigin(comment)];
-			source.total.count++;
-			feed.count++;
-			if (isCommentNGBySettings(comment, settings)) {
-				source.total.ng++;
-				feed.ng++;
+			for (const ordinal of getCommentSourceOrdinals(comment)) {
+				const source = counts.get(ordinal) ?? createSourceCounts();
+				const feed = source[getCommentSourceOrigin(comment)];
+				source.total.count++;
+				feed.count++;
+				if (isCommentNGBySettings(comment, settings)) {
+					source.total.ng++;
+					feed.ng++;
+				}
+				counts.set(ordinal, source);
 			}
-			counts.set(ordinal, source);
 		}
 		return counts;
 	}, [comments, settings]);
@@ -1783,19 +1785,6 @@ function formatCorrectionSeconds(value: number): string {
 
 function clamp(value: number, min: number, max: number): number {
 	return Math.min(max, Math.max(min, value));
-}
-
-function isCommentVisibleForSource(
-	comment: NiconicoComment,
-	jkContext: NicoJKContext | null,
-	visibleSourceKeys: string[] | null,
-) {
-	if (visibleSourceKeys == null) {
-		return true;
-	}
-
-	const sourceKey = getCommentSourceKeyForComment(comment, jkContext);
-	return sourceKey != null && visibleSourceKeys.includes(sourceKey);
 }
 
 function isSourceKeyVisible(

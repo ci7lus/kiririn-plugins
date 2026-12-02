@@ -92,8 +92,7 @@ test("converts a 5ch response into a live nicojk comment", () => {
 			postedAtMs,
 			text: "hello",
 		},
-		SOURCE,
-		"NTV:1788138000",
+		"https://sora.5ch.io/test/read.cgi/liventv/1788138000/",
 		receivedAtMs,
 	);
 
@@ -477,4 +476,82 @@ test("host backoff suspends DAT and subject polling while another board continue
 		["subject", "subject", "dat"],
 	);
 	assert.equal(calls.at(-1)?.time, start + 1000);
+});
+
+test("同じ板とレスを取得する別チャンネルのコメント ID は一致する", {
+	timeout: 3000,
+}, async (t) => {
+	const now = Date.parse("2026-08-31T01:20:31Z");
+	const clients = [
+		SOURCE,
+		{
+			...SOURCE,
+			key: "simulcast:other-channel",
+			fiveChBoards: SOURCE.fiveChBoards?.map((board) => ({
+				...board,
+				id: "OTHER_ALIAS",
+				keywords: ["Test"],
+			})),
+		},
+	].map((source) => {
+		let subjects = 0;
+		const client = new FiveChLiveCommentClient({
+			now: () => now,
+			subjectPollIntervalMs: 0,
+			datPollIntervalMs: 1,
+			fetchImpl: async (url) =>
+				String(url).endsWith("subject.txt")
+					? new Response(`1788138000.dat<>Test (${++subjects === 1 ? 1 : 2})\n`)
+					: new Response(
+							"old<><>2026/08/31(Mon) 10:20:00.00<>old<>\nnew<><>2026/08/31(Mon) 10:20:31.00<>shared post<>\n",
+						),
+		});
+		t.after(() => client.disconnect());
+		const received = new Promise<NiconicoComment>((resolve) =>
+			client.onComment(resolve),
+		);
+		client.connect(source);
+		return { client, received };
+	});
+	const [first, second] = await Promise.all(
+		clients.map(({ received }) => received),
+	);
+	for (const { client } of clients) client.disconnect();
+	assert.equal(first?.content, "shared post");
+	assert.equal(second?.content, "shared post");
+	assert.equal(first?.id, second?.id);
+});
+
+test("5ch のコメント ID は板・スレッド・レスを区別する", () => {
+	const comment = {
+		no: 42,
+		name: "名無し",
+		mail: "",
+		userId: "abc123",
+		postedAtMs: Date.parse("2026-08-31T01:20:30Z"),
+		text: "同じ本文",
+	};
+	const threadUrl = "https://sora.5ch.io/test/read.cgi/liventv/1788138000/";
+	const ids = [
+		convertFiveChComment(comment, threadUrl).id,
+		convertFiveChComment({ ...comment, no: 43 }, threadUrl).id,
+		convertFiveChComment(comment, threadUrl.replace("1788138000", "1788138001"))
+			.id,
+		convertFiveChComment(comment, threadUrl.replace("liventv", "livecx")).id,
+	];
+	assert.equal(new Set(ids).size, ids.length);
+});
+
+test("未追跡の終了スレッドを除外し、追跡中の最終レスは取得対象に残す", () => {
+	const running = { threadId: "1788138000", title: "Test", resCount: 1000 };
+	const finished = { ...running, resCount: 1001 };
+	assert.deepEqual(selectFiveChSubjectItems([finished]), []);
+	assert.deepEqual(
+		selectFiveChSubjectItems(
+			[finished],
+			[],
+			new Map([[running.threadId, running]]),
+		),
+		[finished],
+	);
 });

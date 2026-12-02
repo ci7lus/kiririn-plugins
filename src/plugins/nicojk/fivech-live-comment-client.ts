@@ -217,7 +217,6 @@ export function decodeFiveChBytes(bytes: ArrayBuffer | Uint8Array) {
 
 export function convertFiveChComment(
 	comment: FiveChDatComment,
-	source: ResolvedCommentSource,
 	threadKey: string,
 	deliveryAtMs = Date.now(),
 ): NiconicoComment {
@@ -225,7 +224,7 @@ export function convertFiveChComment(
 	const dateUsec = Math.floor((comment.postedAtMs - date * 1_000) * 1_000);
 	return {
 		id: buildMiyouCommentId({
-			sourceKey: `${source.key}:${threadKey}`,
+			sourceKey: `5ch:${threadKey}`,
 			commentId: String(comment.no),
 			time: comment.postedAtMs,
 		}),
@@ -454,7 +453,6 @@ export class FiveChLiveCommentClient implements LiveCommentClient {
 				this.notifyListeners({
 					...convertFiveChComment(
 						comment,
-						source,
 						threadKey,
 						Math.max(deliveryStart + offset, this.now()),
 					),
@@ -701,7 +699,7 @@ export class FiveChLiveCommentClient implements LiveCommentClient {
 			const seenKey = `${thread.key}:${comment.no}:${comment.postedAtMs}`;
 			if (this.seenCommentKeys.has(seenKey)) continue;
 			this.rememberCommentKey(seenKey);
-			batch.push({ comment, threadKey: thread.key, source });
+			batch.push({ comment, threadKey: source.url, source });
 		}
 	}
 
