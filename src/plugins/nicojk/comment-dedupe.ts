@@ -1,5 +1,5 @@
 import type { NiconicoComment } from "./comment-client";
-import type { NicoJKSettings } from "./ng-settings";
+import { getNGWordMatchReasons, type NicoJKSettings } from "./ng-settings";
 
 const DUPLICATE_TIME_WINDOW_SECONDS = 10 * 60;
 
@@ -65,12 +65,18 @@ export function markRecordedDuplicateComments(comments: NiconicoComment[]) {
 	});
 }
 
-export type CommentNGReason = "duplicate" | "id" | "word";
+export type CommentNGReason = "duplicate" | "id" | "word" | "regex";
+
+type CommentNGSettings = Pick<
+	NicoJKSettings,
+	"deduplicateComments" | "ngIds" | "ngWords"
+>;
 
 const COMMENT_NG_REASON_LABELS: Record<CommentNGReason, string> = {
 	duplicate: "重複コメント",
 	id: "NG ID",
 	word: "NGワード",
+	regex: "NG正規表現",
 };
 
 function traceNGComment(
@@ -107,7 +113,7 @@ export function createRecordedNGTraceState(): RecordedNGTraceState {
 
 export function getCommentNGReasons(
 	comment: NiconicoComment,
-	settings: Pick<NicoJKSettings, "deduplicateComments" | "ngIds" | "ngWords">,
+	settings: CommentNGSettings,
 ): CommentNGReason[] {
 	const reasons: CommentNGReason[] = [];
 	const content = comment.content;
@@ -117,18 +123,15 @@ export function getCommentNGReasons(
 	if (comment.user_id && settings.ngIds.includes(comment.user_id)) {
 		reasons.push("id");
 	}
-	if (
-		typeof content === "string" &&
-		settings.ngWords.some((word) => content.includes(word))
-	) {
-		reasons.push("word");
+	if (typeof content === "string") {
+		reasons.push(...getNGWordMatchReasons(content, settings.ngWords));
 	}
 	return reasons;
 }
 
 export function isCommentNGBySettings(
 	comment: NiconicoComment,
-	settings: Pick<NicoJKSettings, "deduplicateComments" | "ngIds" | "ngWords">,
+	settings: CommentNGSettings,
 ) {
 	const reasons = getCommentNGReasons(comment, settings);
 	return reasons.length > 0;
@@ -137,7 +140,7 @@ export function isCommentNGBySettings(
 /** 件数変化の検出と再生対象単位のトレース抑制をまとめて行う。 */
 export function traceRecordedNGCommentsIfCountChanged(
 	comments: NiconicoComment[],
-	settings: Pick<NicoJKSettings, "deduplicateComments" | "ngIds" | "ngWords">,
+	settings: CommentNGSettings,
 	state: RecordedNGTraceState,
 	scopeKey: string | null,
 ) {

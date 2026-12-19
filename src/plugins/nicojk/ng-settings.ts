@@ -68,6 +68,128 @@ let settingsSubscriptionAttached = false;
 let settingsSubscriptionCleanup: (() => void) | null = null;
 let settingsGeneration = 0;
 let settingsSuspended = false;
+type NGWordRule =
+	| { kind: "word"; value: string }
+	| { kind: "regex"; expression: RegExp };
+
+const ngWordRulesCache = new WeakMap<string[], NGWordRule[]>();
+
+type NGRegexParseResult =
+	| { kind: "literal" }
+	| { kind: "regex"; expression: RegExp }
+	| { kind: "invalid"; error: string };
+
+const QUANTIFIER_BRACE_PATTERN = /^\{(\d+)(,(\d*))?\}/;
+
+/** 位置 index から始まる量指定子の長さと、繰り返し回数が 1 回を超えうるかを返す。 */
+function readQuantifier(
+	source: string,
+	index: number,
+): { length: number; repeats: boolean } | null {
+	const char = source[index];
+	let length: number;
+	let repeats: boolean;
+	if (char === "*" || char === "+") {
+		length = 1;
+		repeats = true;
+	} else if (char === "?") {
+		length = 1;
+		repeats = false;
+	} else if (char === "{") {
+		const match = QUANTIFIER_BRACE_PATTERN.exec(source.slice(index));
+		if (!match) return null;
+		length = match[0].length;
+		repeats = match[2] != null && (match[3] === "" || Number(match[3]) > 1);
+	} else {
+		return null;
+	}
+	if (source[index + length] === "?") length += 1;
+	return { length, repeats };
+}
+
+/**
+ * 繰り返すグループの中に繰り返しがある式（`(a+)+` など）を検出する。
+ * こうした式はバックトラックが指数的に増え、コメントの判定で UI が止まりうる。
+ */
+function hasNestedRepetition(source: string) {
+	const groups: boolean[] = [];
+	let containsRepetition = false;
+	let index = 0;
+	while (index < source.length) {
+		const char = source[index];
+		if (char === "\\") {
+			index += 2;
+		} else if (char === "[") {
+			index += 1;
+			while (index < source.length && source[index] !== "]") {
+				index += source[index] === "\\" ? 2 : 1;
+			}
+			index += 1;
+		} else if (char === "(") {
+			groups.push(containsRepetition);
+			containsRepetition = false;
+			index += 1;
+			if (source[index] === "?") {
+				index += 2;
+				if (source[index - 1] === "<" && !/[=!]/.test(source[index] ?? "")) {
+					while (index < source.length && source[index] !== ">") index += 1;
+					index += 1;
+				}
+			}
+			continue;
+		} else if (char === ")") {
+			const groupContainsRepetition: boolean = containsRepetition;
+			containsRepetition = groups.pop() ?? false;
+			const quantifier = readQuantifier(source, index + 1);
+			index += 1;
+			if (quantifier) {
+				if (quantifier.repeats && groupContainsRepetition) return true;
+				index += quantifier.length;
+			}
+			containsRepetition ||=
+				groupContainsRepetition || quantifier?.repeats === true;
+			continue;
+		} else {
+			index += 1;
+		}
+		const quantifier = readQuantifier(source, index);
+		if (quantifier) {
+			containsRepetition ||= quantifier.repeats;
+			index += quantifier.length;
+		}
+	}
+	return false;
+}
+
+function parseNGRegex(word: string): NGRegexParseResult {
+	const match = /^\/([\s\S]*)\/(i?)$/.exec(word);
+	if (!match) return { kind: "literal" };
+	let expression: RegExp;
+	try {
+		expression = new RegExp(match[1], match[2]);
+	} catch {
+		return {
+			kind: "invalid",
+			error: "正規表現が不正です。式を確認してください。",
+		};
+	}
+	if (hasNestedRepetition(match[1])) {
+		return {
+			kind: "invalid",
+			error:
+				"繰り返しの中に繰り返しを含む正規表現（例: (a+)+）は、判定に時間がかかるため登録できません。",
+		};
+	}
+	return { kind: "regex", expression };
+}
+
+/** 正規表現として使えない `/.../` 形式の語は、文字列の部分一致として扱う。 */
+function parseNGWord(word: string): NGWordRule {
+	const result = parseNGRegex(word);
+	return result.kind === "regex"
+		? { kind: "regex", expression: result.expression }
+		: { kind: "word", value: word };
+}
 
 function clamp(value: number, min: number, max: number) {
 	return Math.min(max, Math.max(min, value));
@@ -112,10 +234,26 @@ function normalizeStringArray(value: unknown) {
 	return value.filter((item): item is string => typeof item === "string");
 }
 
+function normalizeNGWords(words: unknown, legacyPatterns: unknown): string[] {
+	const normalized = normalizeStringArray(words);
+	for (const pattern of normalizeStringArray(legacyPatterns)) {
+		if (!pattern.trim()) continue;
+		try {
+			const word = new RegExp(pattern).toString();
+			if (!normalized.includes(word)) normalized.push(word);
+		} catch {
+			// 旧設定の不正な式は移行しない。
+		}
+	}
+	return normalized;
+}
+
 export function normalizeSettings(value: unknown): NicoJKSettings {
 	const stored =
 		typeof value === "object" && value != null
-			? (value as Partial<Record<keyof NicoJKSettings, unknown>>)
+			? (value as Partial<
+					Record<keyof NicoJKSettings | "ngRegexPatterns", unknown>
+				>)
 			: {};
 
 	return {
@@ -129,7 +267,7 @@ export function normalizeSettings(value: unknown): NicoJKSettings {
 			0,
 			Number.MAX_SAFE_INTEGER,
 		),
-		ngWords: normalizeStringArray(stored.ngWords),
+		ngWords: normalizeNGWords(stored.ngWords, stored.ngRegexPatterns),
 		ngIds: normalizeStringArray(stored.ngIds),
 		ngCommands: normalizeStringArray(stored.ngCommands),
 		liveCommentSource: normalizeLiveCommentSource(stored.liveCommentSource),
@@ -295,18 +433,47 @@ export function saveSettings(settings: NicoJKSettings) {
 	return settingsCache;
 }
 
-export function addNGWord(word: string) {
-	const s = getSettings();
-	if (!s.ngWords.includes(word)) {
-		s.ngWords.push(word);
-		saveSettings(s);
+export function addNGWord(word: string): string | null {
+	const normalized = word.trim();
+	if (!normalized) return "NGワードを入力してください。";
+	const parsed = parseNGRegex(normalized);
+	if (parsed.kind === "invalid") return parsed.error;
+	const settings = getSettings();
+	if (!settings.ngWords.includes(normalized)) {
+		saveSettings({ ...settings, ngWords: [...settings.ngWords, normalized] });
 	}
+	return null;
 }
 
 export function removeNGWord(word: string) {
-	const s = getSettings();
-	s.ngWords = s.ngWords.filter((w) => w !== word);
-	saveSettings(s);
+	const settings = getSettings();
+	saveSettings({
+		...settings,
+		ngWords: settings.ngWords.filter((item) => item !== word),
+	});
+}
+
+export function getNGWordMatchReasons(
+	content: string,
+	words: string[],
+): Array<"word" | "regex"> {
+	let rules = ngWordRulesCache.get(words);
+	if (!rules) {
+		rules = words.map(parseNGWord);
+		ngWordRulesCache.set(words, rules);
+	}
+	const reasons: Array<"word" | "regex"> = [];
+	if (
+		rules.some((rule) => rule.kind === "word" && content.includes(rule.value))
+	) {
+		reasons.push("word");
+	}
+	if (
+		rules.some((rule) => rule.kind === "regex" && rule.expression.test(content))
+	) {
+		reasons.push("regex");
+	}
+	return reasons;
 }
 
 export function addNGId(id: string) {
@@ -343,7 +510,8 @@ export function isNG(
 ): boolean {
 	const s = getSettings();
 	if (userId && s.ngIds.includes(userId)) return true;
-	if (comment && s.ngWords.some((word) => comment.includes(word))) return true;
+	if (comment != null && getNGWordMatchReasons(comment, s.ngWords).length > 0)
+		return true;
 	return false;
 }
 
