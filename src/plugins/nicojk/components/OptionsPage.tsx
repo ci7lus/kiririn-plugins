@@ -94,6 +94,7 @@ export default function OptionsPage() {
 	const initialSettings = getSettings();
 	const [settings, setSettings] = useState<NicoJKSettings>(initialSettings);
 	const [newWord, setNewWord] = useState("");
+	const [wordError, setWordError] = useState<string | null>(null);
 	const [newId, setNewId] = useState("");
 	const [newCommand, setNewCommand] = useState("");
 	const [miyouEmail, setMiyouEmail] = useState(initialSettings.miyouEmail);
@@ -178,11 +179,11 @@ export default function OptionsPage() {
 
 	const handleAddWord = (e: React.FormEvent) => {
 		e.preventDefault();
-		if (newWord.trim()) {
-			addNGWord(newWord.trim());
-			setNewWord("");
-			refresh();
-		}
+		const error = addNGWord(newWord);
+		setWordError(error);
+		if (error) return;
+		setNewWord("");
+		refresh();
 	};
 
 	const handleAddId = (e: React.FormEvent) => {
@@ -320,24 +321,49 @@ export default function OptionsPage() {
 					<div className="space-y-4">
 						{/* NG Words */}
 						<div>
-							<div className="mb-3 text-sm font-medium text-gray-200">
+							<label
+								htmlFor="ng-word"
+								className="block mb-2 text-sm font-medium text-gray-200"
+							>
 								NGワード
-							</div>
+							</label>
+							<p id="ng-word-help" className="mb-3 text-xs text-gray-400">
+								通常の文字列は部分一致、/.../ は正規表現として扱います。 例:
+								/^広告/、/spam/i（i 付きは大文字・小文字を区別しません）。
+							</p>
 							<form onSubmit={handleAddWord} className="flex gap-2 mb-3">
 								<input
+									id="ng-word"
 									type="text"
 									value={newWord}
-									onChange={(e) => setNewWord(e.target.value)}
-									placeholder="単語を追加..."
-									className="flex-1 bg-[#333] border border-gray-600 rounded px-3 py-1 text-base focus:outline-none focus:border-red-500"
+									onChange={(e) => {
+										setNewWord(e.target.value);
+										setWordError(null);
+									}}
+									placeholder="単語や /正規表現/ を追加..."
+									aria-invalid={wordError != null}
+									aria-describedby={
+										wordError ? "ng-word-help ng-word-error" : "ng-word-help"
+									}
+									className="min-w-0 flex-1 bg-[#333] border border-gray-600 rounded px-3 py-1 text-base focus:outline-none focus:border-red-500"
 								/>
 								<button
 									type="submit"
+									aria-label="NGワードを追加"
 									className="bg-red-600 hover:bg-red-700 p-2 rounded text-white"
 								>
 									<Plus size={16} />
 								</button>
 							</form>
+							{wordError && (
+								<p
+									id="ng-word-error"
+									role="alert"
+									className="mb-3 text-sm text-red-400"
+								>
+									{wordError}
+								</p>
+							)}
 							<div className="space-y-2 max-h-32 overflow-y-auto pr-1">
 								{settings.ngWords.length === 0 && (
 									<p className="text-gray-500 text-sm italic">登録なし</p>
@@ -360,6 +386,7 @@ export default function OptionsPage() {
 										<button
 											type="button"
 											onClick={() => handleDeleteWord(word)}
+											aria-label="NGワードを削除"
 											className="text-gray-400 hover:text-red-400"
 										>
 											<Trash2 size={14} />
@@ -674,6 +701,33 @@ export default function OptionsPage() {
 					</div>
 				</div>
 
+				{/* Debug Settings */}
+				<div className="rounded-lg bg-[#252525] p-4 shadow-lg">
+					<div className="mb-4 flex items-center gap-2 text-indigo-400">
+						<Sliders size={20} />
+						<h3 className="font-bold">デバッグ設定</h3>
+					</div>
+					<label className="flex items-start gap-2 rounded-md border border-gray-700 bg-[#1f1f1f] p-3">
+						<input
+							type="checkbox"
+							checked={settings.showFrameRate}
+							onChange={() =>
+								syncSettings(
+									saveSettings({
+										...settings,
+										showFrameRate: !settings.showFrameRate,
+									}),
+								)
+							}
+							className="form-checkbox mt-0.5 h-5 w-5 shrink-0"
+						/>
+						<span>
+							<span className="block text-sm font-medium text-gray-100">
+								描画FPSを表示する
+							</span>
+						</span>
+					</label>
+				</div>
 				<LicenseNotice />
 			</div>
 		</div>

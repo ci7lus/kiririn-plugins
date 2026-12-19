@@ -7,6 +7,7 @@ import { isCommentNGBySettings } from "../comment-dedupe";
 import { CommentRenderer } from "../comment-renderer";
 import { isCommentVisibleForSource } from "../comment-source";
 import type { NicoJKContext } from "../context";
+import { FrameRateMeter, formatFrameRateSnapshot } from "../frame-rate-meter";
 import {
 	getSettings,
 	type NicoJKSettings,
@@ -43,6 +44,8 @@ const DEFAULT_LIVE_COMMENT_DURATION_VPOS = 300;
 const MAX_LIVE_COMMENT_DURATION_VPOS = 12_000;
 // 横書きコメントは vpos の前後にも描画・衝突判定のために保持される。
 const LIVE_COMMENT_DRAW_LEAD_VPOS = 125;
+// FPS 表示の更新間隔。毎フレーム DOM を書き換えると計測対象の描画に影響する。
+const FRAME_RATE_LABEL_INTERVAL_MS = 500;
 
 function getSegmentComments(
 	comments: NiconicoComment[],
@@ -242,6 +245,11 @@ export default function OverlayPage({
 	const liveRendererCommentCountRef = useRef(0);
 	const [showComments, setShowComments] = useState(getSettings().showComments);
 	const [opacity, setOpacity] = useState(getSettings().opacity);
+	const [showFrameRate, setShowFrameRate] = useState(
+		getSettings().showFrameRate,
+	);
+	const showFrameRateRef = useRef(showFrameRate);
+	const frameRateLabelRef = useRef<HTMLDivElement>(null);
 	const [filterVersion, setFilterVersion] = useState(0);
 	const [rendererInitialized, setRendererInitialized] = useState(false);
 	const [liveRendererRevision, setLiveRendererRevision] = useState(0);
@@ -254,6 +262,7 @@ export default function OverlayPage({
 			const s = getSettings();
 			setShowComments(s.showComments);
 			setOpacity(s.opacity);
+			setShowFrameRate(s.showFrameRate);
 			const nextFilterSignature = getFilterSignature(
 				s,
 				visibleSourceKeysRef.current,
@@ -455,8 +464,15 @@ export default function OverlayPage({
 	]);
 
 	useEffect(() => {
+		showFrameRateRef.current = showFrameRate;
+	}, [showFrameRate]);
+
+	useEffect(() => {
 		let animationFrameId: number;
-		const animate = () => {
+		const frameRateMeter = new FrameRateMeter();
+		let frameRateLabelUpdatedAt = Number.NEGATIVE_INFINITY;
+		const animate = (frameTime = performance.now()) => {
+			const drawStart = performance.now();
 			if (rendererRef.current) {
 				let nowVpos: number;
 				if (isLive) {
@@ -482,6 +498,22 @@ export default function OverlayPage({
 					nowVpos = 0;
 				}
 				rendererRef.current.drawCanvas(nowVpos);
+			}
+			if (showFrameRateRef.current) {
+				frameRateMeter.record(frameTime, performance.now() - drawStart);
+				const label = frameRateLabelRef.current;
+				if (
+					label &&
+					frameTime - frameRateLabelUpdatedAt >= FRAME_RATE_LABEL_INTERVAL_MS
+				) {
+					frameRateLabelUpdatedAt = frameTime;
+					label.textContent = formatFrameRateSnapshot(
+						frameRateMeter.snapshot(),
+					);
+				}
+			} else {
+				frameRateMeter.reset();
+				frameRateLabelUpdatedAt = Number.NEGATIVE_INFINITY;
 			}
 			animationFrameId = requestAnimationFrame(animate);
 		};
@@ -556,7 +588,13 @@ export default function OverlayPage({
 	}
 
 	return (
-		<div className="w-full h-full min-h-full flex flex-col items-center justify-center pointer-events-none bg-transparent overflow-hidden">
+		<div className="relative w-full h-full min-h-full flex flex-col items-center justify-center pointer-events-none bg-transparent overflow-hidden">
+			{showFrameRate && (
+				<div
+					ref={frameRateLabelRef}
+					className="absolute top-2 left-2 z-10 rounded bg-black/70 px-2 py-1 font-mono text-xs text-lime-300 whitespace-nowrap empty:hidden"
+				/>
+			)}
 			<div
 				ref={canvasContainerRef}
 				style={{
