@@ -23,6 +23,7 @@ export interface NicoJKSettings {
 	secondarySourceOpacity: number;
 	showResponseAnchorComments: boolean;
 	deduplicateComments: boolean;
+	showFrameRate: boolean;
 	chapterWindowSeconds: number;
 	chapterCooldownSeconds: number;
 	chapterMinimumCount: number;
@@ -49,6 +50,7 @@ const DEFAULT_SETTINGS: NicoJKSettings = {
 	secondarySourceOpacity: 1,
 	showResponseAnchorComments: false,
 	deduplicateComments: true,
+	showFrameRate: false,
 	chapterWindowSeconds: 10,
 	chapterCooldownSeconds: 60,
 	chapterMinimumCount: 3,
@@ -288,6 +290,10 @@ export function normalizeSettings(value: unknown): NicoJKSettings {
 			typeof stored.deduplicateComments === "boolean"
 				? stored.deduplicateComments
 				: DEFAULT_SETTINGS.deduplicateComments,
+		showFrameRate:
+			typeof stored.showFrameRate === "boolean"
+				? stored.showFrameRate
+				: DEFAULT_SETTINGS.showFrameRate,
 		chapterWindowSeconds: normalizeInteger(
 			stored.chapterWindowSeconds,
 			DEFAULT_SETTINGS.chapterWindowSeconds,

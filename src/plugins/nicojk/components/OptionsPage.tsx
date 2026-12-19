@@ -701,6 +701,33 @@ export default function OptionsPage() {
 					</div>
 				</div>
 
+				{/* Debug Settings */}
+				<div className="rounded-lg bg-[#252525] p-4 shadow-lg">
+					<div className="mb-4 flex items-center gap-2 text-indigo-400">
+						<Sliders size={20} />
+						<h3 className="font-bold">デバッグ設定</h3>
+					</div>
+					<label className="flex items-start gap-2 rounded-md border border-gray-700 bg-[#1f1f1f] p-3">
+						<input
+							type="checkbox"
+							checked={settings.showFrameRate}
+							onChange={() =>
+								syncSettings(
+									saveSettings({
+										...settings,
+										showFrameRate: !settings.showFrameRate,
+									}),
+								)
+							}
+							className="form-checkbox mt-0.5 h-5 w-5 shrink-0"
+						/>
+						<span>
+							<span className="block text-sm font-medium text-gray-100">
+								描画FPSを表示する
+							</span>
+						</span>
+					</label>
+				</div>
 				<LicenseNotice />
 			</div>
 		</div>
