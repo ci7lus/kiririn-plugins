@@ -18,6 +18,6 @@
 
 ## ローカルでの検証
 
-- コードを変更したら、`pnpm biome check --fix`、`direnv exec . pnpm build` の順に実行する。
+- コードを変更したら、`pnpm biome check --fix`、`pnpm type`, `direnv exec . pnpm build` の順に実行する。
 - GitHub Packages の認証設定はユーザーの `~/.npmrc` に置く。`.envrc` のトークンは `//npm.pkg.github.com/:_authToken=${GITHUB_PACKAGE_TOKEN}` で参照する。
 - Codex Desktop で `node` が見つからない場合は、`load_workspace_dependencies` が返す Node.js と補助コマンドのディレクトリを `PATH` の先頭に加える。`tsx` のソケット作成が `listen EPERM` で失敗した場合は、サンドボックス外での実行許可を申請し、同じビルドコマンドを再実行する。
